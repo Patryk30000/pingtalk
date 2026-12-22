@@ -6,7 +6,7 @@ const { promisify } = require("util");
 
 const port = Number(process.env.PINGDROP_PORT) || 5500;
 const siteFolder = __dirname;
-const dataFolder = path.join(siteFolder, "data");
+const dataFolder = process.env.PINGDROP_DATA_DIR || path.join(siteFolder, "data");
 const usersFile = path.join(dataFolder, "users.json");
 const messagesFile = path.join(dataFolder, "messages.json");
 const sessionsFile = path.join(dataFolder, "sessions.json");
@@ -675,5 +675,6 @@ module.exports = {
     handleApi: handleApi,
     readMessages: readMessages,
     startSession: startSession,
-    writeMessages: writeMessages
+    writeMessages: writeMessages,
+    startServer: startServer
 };
