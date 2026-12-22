@@ -222,7 +222,8 @@ function startPolling() {
     if (pollTimer) return;
     pollTimer = setInterval(function() {
         if (!currentContact) return;
-        loadMessages(true).catch(function() {});
+        // Keep the visible conversation authoritative even if a proxy delays SSE.
+        loadMessages(!window.EventSource).catch(function() {});
     }, 1000);
 }
 
@@ -266,7 +267,9 @@ function startGlobalNotifications() {
             knownMessageIdsByContact.set(contactId, new Set((result.messages || []).map(function(message) { return message.id; })));
 
             if (newMessages.length) notifyIncomingMessage(newMessages[newMessages.length - 1], result.contact.name);
-            if (currentContact && currentContact.id === contactId) showMessages(result.messages || [], false);
+            if (currentContact && currentContact.id === contactId) {
+                loadMessages(false).catch(function() {});
+            }
         } catch (error) {}
     };
     notificationStream.onerror = function() {
@@ -286,12 +289,14 @@ function openChat(contact) {
     chatStatus.textContent = "Connecting live chat...";
     if (window.EventSource) {
         startLiveUpdates();
+        startPolling();
     } else {
         loadMessages().then(function() {
             chatStatus.textContent = "Messages are saved on the server.";
         }).catch(function() {
             chatStatus.textContent = "Messages could not be loaded. Restart the server and try again.";
         });
+        startPolling();
     }
 }
 
