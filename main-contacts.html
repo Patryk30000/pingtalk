@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Main Contacts - Pingdrop</title>
+    <link rel="preload" as="image" href="/background.png" fetchpriority="high">
+    <style>
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            color: white;
+            background: #1c1c1c url("background.png") center / cover no-repeat;
+        }
+
+        main {
+            display: flex;
+            height: 100vh;
+            height: 100dvh;
+        }
+
+        .sidebar {
+            width: 280px;
+            flex-shrink: 0;
+            padding: 20px;
+            background: rgba(28, 28, 28, 0.96);
+            border-right: 1px solid #666;
+            overflow-y: auto;
+        }
+
+        h1, h2 { margin: 0 0 16px; }
+        a { color: white; }
+        .sidebar-logo { display: block; width: 220px; max-width: 100%; height: auto; margin-bottom: 20px; }
+
+        input, button {
+            padding: 10px;
+            font-size: 16px;
+        }
+
+        input { min-width: 0; }
+
+        button {
+            cursor: pointer;
+        }
+
+        #search, #newName {
+            width: 100%;
+            margin-bottom: 8px;
+        }
+
+        .contact {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 12px 0;
+            border-bottom: 1px solid #666;
+            overflow-wrap: anywhere;
+        }
+
+        .contact span { flex: 1; }
+
+        .circle {
+            width: 32px;
+            height: 32px;
+            flex-shrink: 0;
+            border-radius: 50%;
+        }
+
+        .chat {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            background: rgba(28, 28, 28, 0.72);
+        }
+
+        .chat header, #messageForm {
+            padding: 18px;
+            background: rgba(28, 28, 28, 0.94);
+        }
+
+        .chat header h2 { margin: 0; }
+        #chatStatus { margin: 6px 0 0; color: #ddd; font-size: 13px; }
+
+        #messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 20px;
+            overflow-wrap: anywhere;
+        }
+
+        .message-line {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+        }
+
+        .message-line.mine { justify-content: flex-end; }
+        .message-line.theirs { justify-content: flex-start; }
+
+        #messages p {
+            width: fit-content;
+            max-width: 100%;
+            padding: 10px 14px;
+            background: #333;
+            border-radius: 12px;
+        }
+
+        #messages .mine p {
+            background: #20b34b;
+            color: #111;
+        }
+
+        .delete-message {
+            width: auto;
+            margin: 0;
+            padding: 5px 8px;
+            font-size: 12px;
+        }
+
+        #messageForm {
+            display: flex;
+            gap: 8px;
+        }
+
+        #message { flex: 1; }
+
+        @media (max-width: 600px) {
+            .sidebar {
+                width: 38%;
+                padding: 10px;
+            }
+
+            .contact {
+                flex-wrap: wrap;
+                gap: 6px;
+            }
+
+            .circle { width: 22px; height: 22px; }
+            .contact button { padding: 6px; font-size: 13px; }
+            .chat header, #messageForm, #messages { padding: 10px; }
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <aside class="sidebar">
+            <img class="sidebar-logo" src="/pingdrop-logo.png" alt="Pingdrop">
+            <p>Signed in as <strong id="userName">...</strong></p>
+            <button id="logout" type="button">Sign out</button>
+            <button id="notificationButton" type="button">Enable notifications</button>
+            <p id="notificationStatus" aria-live="polite"></p>
+            <h2>Contacts</h2>
+            <input id="search" type="search" placeholder="Search contacts" aria-label="Search contacts">
+            <div id="contacts"></div>
+            <form id="addForm">
+                <p>Add a private chat</p>
+                <input id="newName" placeholder="Chat name" aria-label="Chat name" required>
+                <button>Add</button>
+            </form>
+        </aside>
+
+        <section class="chat" id="chat">
+            <header><h2 id="chatName">Select a contact</h2><p id="chatStatus" aria-live="polite"></p></header>
+            <div id="messages" aria-live="polite"></div>
+            <form id="messageForm" hidden>
+                <input id="message" placeholder="Write a message" aria-label="Message" required>
+                <button>Send</button>
+            </form>
+        </section>
+    </main>
+<style>[hidden] { display: none !important; }</style>
+    <script src="/contacts.js?v=11" defer></script>
+</body></html>

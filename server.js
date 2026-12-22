@@ -1,0 +1,679 @@
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const { promisify } = require("util");
+
+const port = Number(process.env.PINGDROP_PORT) || 5500;
+const siteFolder = __dirname;
+const dataFolder = path.join(siteFolder, "data");
+const usersFile = path.join(dataFolder, "users.json");
+const messagesFile = path.join(dataFolder, "messages.json");
+const sessionsFile = path.join(dataFolder, "sessions.json");
+const sessions = new Map();
+const authAttempts = new Map();
+const messageStreams = new Set();
+const scrypt = promisify(crypto.scrypt);
+const sessionLength = 12 * 60 * 60 * 1000;
+const idleSessionLength = 60 * 60 * 1000;
+const rateLimitWindow = 10 * 60 * 1000;
+const rateLimitMaximum = 8;
+const scryptOptions = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
+const legacyScryptOptions = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+function prepareUserFile() {
+    fs.mkdirSync(dataFolder, { recursive: true });
+    if (!fs.existsSync(usersFile)) fs.writeFileSync(usersFile, "[]");
+    if (!fs.existsSync(messagesFile)) fs.writeFileSync(messagesFile, "{}");
+    if (!fs.existsSync(sessionsFile)) fs.writeFileSync(sessionsFile, "[]");
+}
+
+function readUsers() {
+    prepareUserFile();
+    const users = JSON.parse(fs.readFileSync(usersFile, "utf8"));
+    if (!Array.isArray(users)) throw new Error("The user file is not an array.");
+    return users;
+}
+
+function writeUsers(users) {
+    fs.writeFileSync(usersFile, JSON.stringify(users, null, 2), { encoding: "utf8", mode: 0o600 });
+}
+
+function readMessages() {
+    prepareUserFile();
+    const messages = JSON.parse(fs.readFileSync(messagesFile, "utf8"));
+    if (!messages || Array.isArray(messages) || typeof messages !== "object") {
+        throw new Error("The message file is not an object.");
+    }
+    let changed = false;
+    Object.keys(messages).forEach(function(key) {
+        if (!Array.isArray(messages[key])) return;
+        messages[key].forEach(function(message) {
+            if (!message.id) {
+                message.id = crypto.randomBytes(16).toString("hex");
+                changed = true;
+            }
+        });
+    });
+    if (changed) writeMessages(messages);
+    return messages;
+}
+
+function writeMessages(messages) {
+    fs.writeFileSync(messagesFile, JSON.stringify(messages, null, 2), { encoding: "utf8", mode: 0o600 });
+}
+
+function loadSessions() {
+    sessions.clear();
+    try {
+        const saved = JSON.parse(fs.readFileSync(sessionsFile, "utf8"));
+        const now = Date.now();
+        if (!Array.isArray(saved)) return;
+        saved.forEach(function(entry) {
+            if (!Array.isArray(entry) || entry.length !== 2) return;
+            const key = entry[0];
+            const session = entry[1];
+            if (typeof key !== "string" || !session || typeof session.username !== "string") return;
+            if (Number(session.expires) <= now || Number(session.lastSeen) + idleSessionLength <= now) return;
+            sessions.set(key, { username: session.username, lastSeen: Number(session.lastSeen), expires: Number(session.expires) });
+        });
+    } catch (error) {
+        sessions.clear();
+    }
+}
+
+function saveSessions() {
+    fs.writeFileSync(sessionsFile, JSON.stringify(Array.from(sessions.entries()), null, 2), { encoding: "utf8", mode: 0o600 });
+}
+
+async function makeHash(pin, salt, options) {
+    const hash = await scrypt(pin, salt, 64, options || scryptOptions);
+    return hash.toString("hex");
+}
+
+async function checkPin(pin, user) {
+    const storedHash = Buffer.from(user.pinHash, "hex");
+    const options = user.hashVersion === 2 ? scryptOptions : legacyScryptOptions;
+    const enteredHash = Buffer.from(await makeHash(pin, user.salt, options), "hex");
+    return storedHash.length === enteredHash.length && crypto.timingSafeEqual(storedHash, enteredHash);
+}
+
+function readCookies(request) {
+    const cookies = {};
+    const header = request.headers.cookie || "";
+    header.split(";").forEach(function(part) {
+        const pieces = part.trim().split("=");
+        if (pieces.length > 1) cookies[pieces[0]] = pieces.slice(1).join("=");
+    });
+    return cookies;
+}
+
+function isSecureRequest(request) {
+    return (request.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https";
+}
+
+function sessionCookieName(request) {
+    return isSecureRequest(request) ? "__Host-pingdrop_session" : "pingdrop_session";
+}
+
+function sessionToken(request) {
+    const cookies = readCookies(request);
+    return cookies[sessionCookieName(request)] || cookies["pingdrop_session"] || cookies["__Host-pingdrop_session"];
+}
+
+function tokenDigest(token) {
+    return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+function currentUser(request) {
+    const token = sessionToken(request);
+    if (!token) return null;
+
+    const key = tokenDigest(token);
+    const session = sessions.get(key);
+    if (!session) return null;
+
+    const now = Date.now();
+    if (session.expires < now || session.lastSeen + idleSessionLength < now) {
+        sessions.delete(key);
+        saveSessions();
+        return null;
+    }
+
+    session.lastSeen = now;
+    saveSessions();
+    return session.username;
+}
+
+function startSession(username) {
+    const token = crypto.randomBytes(32).toString("hex");
+    sessions.set(tokenDigest(token), {
+        username: username,
+        lastSeen: Date.now(),
+        expires: Date.now() + sessionLength
+    });
+    saveSessions();
+    return token;
+}
+
+function sessionCookie(request, value, maxAge) {
+    const secure = isSecureRequest(request) ? "; Secure" : "";
+    return sessionCookieName(request) + "=" + value + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=" + maxAge + secure;
+}
+
+function securityHeaders(request) {
+    const headers = {
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    };
+
+    if (isSecureRequest(request)) {
+        headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
+        headers["Content-Security-Policy"] += "; upgrade-insecure-requests";
+    }
+    return headers;
+}
+
+function sendJson(request, response, status, data, cookie) {
+    const headers = Object.assign(securityHeaders(request), {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store"
+    });
+    if (cookie) headers["Set-Cookie"] = cookie;
+    response.writeHead(status, headers);
+    response.end(JSON.stringify(data));
+}
+
+function readBody(request) {
+    return new Promise(function(resolve, reject) {
+        let body = "";
+        let finished = false;
+
+        request.on("data", function(chunk) {
+            if (finished) return;
+            body += chunk;
+            if (body.length > 32000) {
+                finished = true;
+                reject(new Error("Request body too large."));
+                request.resume();
+            }
+        });
+
+        request.on("end", function() {
+            if (finished) return;
+            try {
+                finished = true;
+                resolve(JSON.parse(body || "{}"));
+            } catch (error) {
+                finished = true;
+                reject(error);
+            }
+        });
+
+        request.on("error", function(error) {
+            if (!finished) {
+                finished = true;
+                reject(error);
+            }
+        });
+    });
+}
+
+function clientKey(request) {
+    const forwarded = request.headers["x-forwarded-for"];
+    return (forwarded ? forwarded.split(",")[0] : request.socket.remoteAddress || "unknown").trim();
+}
+
+function tooManyAuthAttempts(request) {
+    const key = clientKey(request);
+    const now = Date.now();
+    const recent = (authAttempts.get(key) || []).filter(function(time) {
+        return time > now - rateLimitWindow;
+    });
+    authAttempts.set(key, recent);
+    return recent.length >= rateLimitMaximum;
+}
+
+function recordAuthAttempt(request) {
+    const key = clientKey(request);
+    const attempts = authAttempts.get(key) || [];
+    attempts.push(Date.now());
+    authAttempts.set(key, attempts);
+}
+
+function clearAuthAttempts(request) {
+    authAttempts.delete(clientKey(request));
+}
+
+function isSameOrigin(request) {
+    const origin = request.headers.origin;
+    if (!origin) return true;
+
+    try {
+        const forwardedHost = (request.headers["x-forwarded-host"] || request.headers.host || "").split(",")[0].trim();
+        if (!forwardedHost) return false;
+        const expectedProtocol = isSecureRequest(request) ? "https" : "http";
+        const expected = new URL(expectedProtocol + "://" + forwardedHost);
+        const received = new URL(origin);
+        return received.hostname === expected.hostname && received.port === expected.port;
+    } catch (error) {
+        return false;
+    }
+}
+
+function contactListFor(username) {
+    const contacts = [
+        { id: "bot", name: "Pingdrop Bot", kind: "bot" },
+        { id: "saved", name: "Saved Messages", kind: "saved" }
+    ];
+    const usernameKey = username.toLowerCase();
+
+    readUsers().forEach(function(user) {
+        if (user.usernameKey !== usernameKey) {
+            contacts.push({ id: "user:" + user.usernameKey, name: user.username, kind: "user" });
+        }
+    });
+
+    return contacts;
+}
+
+function findContact(username, contactId) {
+    contactId = typeof contactId === "string" ? contactId.trim() : "";
+    if (contactId === "bot") return { id: "bot", name: "Pingdrop Bot", kind: "bot" };
+    if (contactId === "saved") return { id: "saved", name: "Saved Messages", kind: "saved" };
+    if (/^note:[a-zA-Z0-9 ._-]{1,80}$/.test(contactId)) {
+        return { id: contactId, name: contactId.slice(5), kind: "note" };
+    }
+    if (!/^user:[a-z0-9_]{3,32}$/i.test(contactId) && !/^[a-z0-9_]{3,32}$/i.test(contactId)) return null;
+
+    const contactKey = contactId.toLowerCase().startsWith("user:") ? contactId.slice(5).toLowerCase() : contactId.toLowerCase();
+    const user = readUsers().find(function(item) {
+        return item.usernameKey === contactKey && item.usernameKey !== username.toLowerCase();
+    });
+    if (!user) return null;
+    return { id: contactId, name: user.username, kind: "user", usernameKey: user.usernameKey };
+}
+
+function conversationKey(username, contact) {
+    const usernameKey = username.toLowerCase();
+    if (contact.kind === "user") {
+        return "dm:" + [usernameKey, contact.usernameKey].sort().join(":");
+    }
+    return "solo:" + usernameKey + ":" + contact.id;
+}
+
+function messagesForClient(messages, username) {
+    const usernameKey = username.toLowerCase();
+    return messages.map(function(message) {
+        let from = "them";
+        if (message.from === usernameKey) from = "me";
+        if (message.from === "bot") from = "bot";
+        return { id: message.id, from: from, text: message.text, createdAt: message.createdAt };
+    });
+}
+
+function botReply(text) {
+    const lowerText = text.toLowerCase();
+    if (lowerText.includes("hello") || lowerText.includes("hi")) {
+        return "Hey! I am Pingdrop Bot. You can message me whenever you want.";
+    }
+    if (lowerText.includes("help")) {
+        return "Try Saved Messages for notes, or send me a message to test the chat.";
+    }
+    if (lowerText.includes("time")) {
+        return "I do not have a clock, but your message arrived successfully.";
+    }
+    return "I received your message: \"" + text + "\"";
+}
+
+function contactForConversation(username, key) {
+    const usernameKey = username.toLowerCase();
+    const dmPrefix = "dm:";
+    if (key.startsWith(dmPrefix)) {
+        const people = key.slice(dmPrefix.length).split(":");
+        const otherKey = people.find(function(person) { return person !== usernameKey; });
+        const user = readUsers().find(function(item) { return item.usernameKey === otherKey; });
+        return { id: "user:" + otherKey, name: user ? user.username : otherKey, kind: "user" };
+    }
+
+    const soloPrefix = "solo:" + usernameKey + ":";
+    if (key.startsWith(soloPrefix)) {
+        const contactId = key.slice(soloPrefix.length);
+        if (contactId === "bot") return { id: "bot", name: "Pingdrop Bot", kind: "bot" };
+        if (contactId === "saved") return { id: "saved", name: "Saved Messages", kind: "saved" };
+        if (contactId.startsWith("note:")) return { id: contactId, name: contactId.slice(5), kind: "note" };
+    }
+    return null;
+}
+
+function sendStreamUpdate(stream, conversation, contact) {
+    try {
+        const data = { messages: messagesForClient(conversation, stream.username), contact: contact || null };
+        stream.response.write("data: " + JSON.stringify(data) + "\n\n");
+    } catch (error) {
+        messageStreams.delete(stream);
+    }
+}
+
+function notifyMessageStreams(key, conversation) {
+    messageStreams.forEach(function(stream) {
+        if (stream.global) {
+            try {
+                sendStreamUpdate(stream, conversation, contactForConversation(stream.username, key));
+            } catch (error) {}
+        } else if (stream.key === key) {
+            sendStreamUpdate(stream, conversation, stream.contact);
+        }
+    });
+}
+
+function publicUser(username) {
+    return { username: username };
+}
+
+async function handleApi(request, response, route) {
+    if (route === "/api/me" && request.method === "GET") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        return sendJson(request, response, 200, publicUser(username));
+    }
+
+    if (route === "/api/bootstrap" && request.method === "GET") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        try {
+            return sendJson(request, response, 200, { user: publicUser(username), contacts: contactListFor(username) });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "Pingdrop could not load your account." });
+        }
+    }
+
+    if (route === "/api/contacts" && request.method === "GET") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        try { return sendJson(request, response, 200, { contacts: contactListFor(username) }); }
+        catch (error) { return sendJson(request, response, 500, { error: "Contacts are unavailable." }); }
+    }
+
+    if (route === "/api/messages" && request.method === "GET") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+
+        const contactId = new URL(request.url, "http://localhost", "http://127.0.0.1").searchParams.get("contact") || "";
+        try {
+            const contact = findContact(username, contactId);
+            if (!contact) return sendJson(request, response, 404, { error: "Contact not found." });
+            const allMessages = readMessages();
+            const conversation = allMessages[conversationKey(username, contact)] || [];
+            return sendJson(request, response, 200, { messages: messagesForClient(conversation, username) });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "Messages are unavailable." });
+        }
+    }
+
+    if (route === "/api/messages/stream" && request.method === "GET") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+
+        const contactId = new URL(request.url, "http://localhost").searchParams.get("contact") || "";
+        try {
+            const contact = contactId ? findContact(username, contactId) : null;
+            if (contactId && !contact) return sendJson(request, response, 404, { error: "Contact not found." });
+
+            const allMessages = readMessages();
+            const key = contact ? conversationKey(username, contact) : "*";
+            const headers = Object.assign(securityHeaders(request), {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no"
+            });
+            response.writeHead(200, headers);
+            response.write("retry: 1000\n\n");
+
+            const stream = { response: response, username: username, key: key, contact: contact, global: !contact };
+            messageStreams.add(stream);
+            if (contact) sendStreamUpdate(stream, allMessages[key] || [], contact);
+
+            const heartbeat = setInterval(function() {
+                try { response.write(": ping\n\n"); }
+                catch (error) { clearInterval(heartbeat); messageStreams.delete(stream); }
+            }, 20000);
+            heartbeat.unref();
+
+            request.on("close", function() {
+                clearInterval(heartbeat);
+                messageStreams.delete(stream);
+            });
+            return;
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "Live messages are unavailable." });
+        }
+    }
+
+    if (route === "/api/messages" && request.method === "POST") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+            return sendJson(request, response, 415, { error: "JSON form data is required." });
+        }
+
+        let data;
+        try { data = await readBody(request); }
+        catch (error) { return sendJson(request, response, 400, { error: "Please send valid message data." }); }
+
+        const contactId = typeof data.contactId === "string" ? data.contactId : "";
+        const text = typeof data.text === "string" ? data.text.trim() : "";
+        if (!text || text.length > 2000) return sendJson(request, response, 400, { error: "Messages must contain 1-2000 characters." });
+
+        try {
+            const contact = findContact(username, contactId);
+            if (!contact) return sendJson(request, response, 404, { error: "Contact not found." });
+
+            const allMessages = readMessages();
+            const key = conversationKey(username, contact);
+            if (!Array.isArray(allMessages[key])) allMessages[key] = [];
+            allMessages[key].push({ id: crypto.randomBytes(16).toString("hex"), from: username.toLowerCase(), text: text, createdAt: new Date().toISOString() });
+
+            if (contact.kind === "bot") {
+                allMessages[key].push({ id: crypto.randomBytes(16).toString("hex"), from: "bot", text: botReply(text), createdAt: new Date().toISOString() });
+            }
+
+            writeMessages(allMessages);
+            notifyMessageStreams(key, allMessages[key]);
+            return sendJson(request, response, 200, { messages: messagesForClient(allMessages[key], username) });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "Message could not be saved." });
+        }
+    }
+
+    if (route === "/api/messages" && request.method === "DELETE") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+            return sendJson(request, response, 415, { error: "JSON form data is required." });
+        }
+
+        let data;
+        try { data = await readBody(request); }
+        catch (error) { return sendJson(request, response, 400, { error: "Please send valid delete data." }); }
+
+        const contactId = typeof data.contactId === "string" ? data.contactId : "";
+        const messageId = typeof data.messageId === "string" ? data.messageId : "";
+        if (!/^[a-f0-9]{32}$/i.test(messageId)) {
+            return sendJson(request, response, 400, { error: "Message ID is invalid." });
+        }
+
+        try {
+            const contact = findContact(username, contactId);
+            if (!contact) return sendJson(request, response, 404, { error: "Contact not found." });
+
+            const allMessages = readMessages();
+            const key = conversationKey(username, contact);
+            const conversation = allMessages[key] || [];
+            const messageIndex = conversation.findIndex(function(message) {
+                return message.id === messageId && message.from === username.toLowerCase();
+            });
+            if (messageIndex === -1) return sendJson(request, response, 404, { error: "You can only delete your own messages." });
+
+            conversation.splice(messageIndex, 1);
+            allMessages[key] = conversation;
+            writeMessages(allMessages);
+            notifyMessageStreams(key, conversation);
+            return sendJson(request, response, 200, { messages: messagesForClient(conversation, username) });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "Message could not be deleted." });
+        }
+    }
+
+    if (route === "/api/logout" && request.method === "POST") {
+        if (!isSameOrigin(request)) {
+            return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        }
+        const token = sessionToken(request);
+        if (token) sessions.delete(tokenDigest(token));
+        saveSessions();
+        return sendJson(request, response, 200, { ok: true }, sessionCookie(request, "", 0));
+    }
+
+    if ((route !== "/api/login" && route !== "/api/signup") || request.method !== "POST") {
+        return sendJson(request, response, 404, { error: "API route not found." });
+    }
+
+    if (!isSameOrigin(request)) {
+        return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+    }
+
+    if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+        return sendJson(request, response, 415, { error: "JSON form data is required." });
+    }
+
+    if (tooManyAuthAttempts(request)) {
+        return sendJson(request, response, 429, { error: "Too many attempts. Try again in a few minutes." });
+    }
+
+    let data;
+    try { data = await readBody(request); }
+    catch (error) { recordAuthAttempt(request); return sendJson(request, response, 400, { error: "Please send valid form data." }); }
+
+    const username = typeof data.username === "string" ? data.username.trim() : "";
+    const usernameKey = username.toLowerCase();
+    const pin = typeof data.pin === "string" ? data.pin : "";
+
+    if (!/^[a-zA-Z0-9_]{3,32}$/.test(username)) {
+        recordAuthAttempt(request);
+        return sendJson(request, response, 400, { error: "Username must be 3-32 letters, numbers, or underscores." });
+    }
+    if (!/^\d{8,12}$/.test(pin)) {
+        recordAuthAttempt(request);
+        return sendJson(request, response, 400, { error: "PIN must contain 8-12 digits." });
+    }
+
+    let users;
+    try { users = readUsers(); }
+    catch (error) { return sendJson(request, response, 500, { error: "Account storage is unavailable." }); }
+
+    const user = users.find(function(item) { return item.usernameKey === usernameKey; });
+
+    if (route === "/api/signup") {
+        if (user || typeof data.confirmPin !== "string" || pin !== data.confirmPin) {
+            recordAuthAttempt(request);
+            return sendJson(request, response, 400, { error: "Unable to create an account with those details." });
+        }
+
+        const salt = crypto.randomBytes(16).toString("hex");
+        const pinHash = await makeHash(pin, salt);
+        users.push({ username: username, usernameKey: usernameKey, salt: salt, pinHash: pinHash, hashVersion: 2, createdAt: new Date().toISOString() });
+        writeUsers(users);
+    } else {
+        if (!user || !(await checkPin(pin, user))) {
+            recordAuthAttempt(request);
+            return sendJson(request, response, 401, { error: "Username or PIN is incorrect." });
+        }
+        if (user.hashVersion !== 2) {
+            user.pinHash = await makeHash(pin, user.salt);
+            user.hashVersion = 2;
+            writeUsers(users);
+        }
+    }
+
+    clearAuthAttempts(request);
+    const accountName = user ? user.username : username;
+    const token = startSession(accountName);
+    const cookie = sessionCookie(request, token, sessionLength / 1000);
+    return sendJson(request, response, 200, { ok: true, user: publicUser(accountName) }, cookie);
+}
+
+function serveFile(request, response, fileName) {
+    const filePath = path.join(siteFolder, fileName);
+    if (!fs.existsSync(filePath)) {
+        response.writeHead(404, securityHeaders(request));
+        return response.end("Not found");
+    }
+
+    const types = {
+        ".html": "text/html; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".png": "image/png",
+        ".svg": "image/svg+xml"
+    };
+    const headers = Object.assign(securityHeaders(request), {
+        "Content-Type": types[path.extname(fileName)] || "application/octet-stream",
+        "Cache-Control": fileName === "background.png" ? "public, max-age=86400, immutable" : fileName.endsWith(".js") ? "public, max-age=3600" : "no-store"
+    });
+    response.writeHead(200, headers);
+    response.end(fs.readFileSync(filePath));
+}
+
+const staticFiles = {
+    "/": "index.html",
+    "/index.html": "index.html",
+    "/main-contacts.html": "main-contacts.html",
+    "/auth.js": "auth.js",
+    "/contacts.js": "contacts.js",
+    "/background.png": "background.png",
+    "/pingdrop-logo.svg": "pingdrop-logo.svg",
+    "/pingdrop-logo.png": "pingdrop-logo.png"
+};
+
+const server = http.createServer(async function(request, response) {
+    const route = new URL(request.url, "http://localhost").pathname;
+
+    if (route.startsWith("/api/")) return handleApi(request, response, route);
+    if (route === "/main-contacts.html" && !currentUser(request)) {
+        const headers = Object.assign(securityHeaders(request), { Location: "/index.html", "Cache-Control": "no-store" });
+        response.writeHead(302, headers);
+        return response.end();
+    }
+    if (request.method !== "GET" || !staticFiles[route]) {
+        response.writeHead(404, securityHeaders(request));
+        return response.end("Not found");
+    }
+
+    return serveFile(request, response, staticFiles[route]);
+});
+
+function startServer() {
+    prepareUserFile();
+    loadSessions();
+    server.listen(port, "127.0.0.1", function() {
+        console.log("Pingdrop is running at http://127.0.0.1:" + port);
+    });
+}
+
+prepareUserFile();
+loadSessions();
+if (require.main === module) startServer();
+
+module.exports = {
+    handleApi: handleApi,
+    readMessages: readMessages,
+    startSession: startSession,
+    writeMessages: writeMessages
+};

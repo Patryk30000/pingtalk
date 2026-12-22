@@ -1,0 +1,389 @@
+let contacts = [];
+let currentContact = null;
+let messageStream = null;
+let notificationStream = null;
+let pollTimer = null;
+let lastMessageSignature = "";
+let expiryTimer = null;
+let knownMessageIds = new Set();
+let knownMessageIdsByContact = new Map();
+let audioContext = null;
+let notificationTimer = null;
+let signedInUsername = "";
+
+const contactList = document.getElementById("contacts");
+const search = document.getElementById("search");
+const messages = document.getElementById("messages");
+const chatStatus = document.getElementById("chatStatus");
+const notificationButton = document.getElementById("notificationButton");
+const notificationStatus = document.getElementById("notificationStatus");
+
+function sessionExpired() {
+    chatStatus.textContent = "Your session expired. Returning to login...";
+    if (!expiryTimer) {
+        expiryTimer = setTimeout(function() { window.location.replace("index.html?expired=1"); }, 800);
+    }
+}
+
+async function confirmSession() {
+    const response = await fetch("/api/me", { cache: "no-store" });
+    if (!response.ok) {
+        sessionExpired();
+        return false;
+    }
+
+    const user = await response.json();
+    if (user.username !== signedInUsername) {
+        chatStatus.textContent = "This tab is now using " + user.username + "'s session. Use a separate browser profile or 127.0.0.1 for the other account.";
+        return false;
+    }
+    return true;
+}
+
+function savedPrivateChats() {
+    try { return JSON.parse(localStorage.getItem("pingdrop-private-chats") || "[]"); }
+    catch (error) { return []; }
+}
+
+function savePrivateChats() {
+    const names = contacts.filter(function(contact) { return contact.kind === "note"; }).map(function(contact) { return contact.name; });
+    localStorage.setItem("pingdrop-private-chats", JSON.stringify(names));
+}
+
+function showContacts() {
+    contactList.innerHTML = "";
+    const searchText = search.value.toLowerCase();
+
+    contacts.forEach(function(contact, index) {
+        if (!contact.name.toLowerCase().includes(searchText)) return;
+
+        const row = document.createElement("div");
+        row.className = "contact";
+
+        const circle = document.createElement("div");
+        circle.className = "circle";
+        circle.style.background = ["#ff8120", "#ffeb00", "#20b34b"][index % 3];
+
+        const label = document.createElement("span");
+        label.textContent = contact.name;
+
+        const button = document.createElement("button");
+        button.textContent = "Message";
+        button.onclick = function() { openChat(contact); };
+
+        row.append(circle, label, button);
+        contactList.appendChild(row);
+    });
+}
+
+function showMessages(list, notifyIncoming) {
+    if (notifyIncoming) {
+        const newMessages = list.filter(function(message) {
+            return message.from !== "me" && !knownMessageIds.has(message.id);
+        });
+        if (newMessages.length) notifyIncomingMessage(newMessages[newMessages.length - 1]);
+    }
+
+    knownMessageIds = new Set(list.map(function(message) { return message.id; }));
+    if (currentContact) knownMessageIdsByContact.set(currentContact.id, knownMessageIds);
+    const signature = JSON.stringify(list);
+    if (signature === lastMessageSignature) return;
+    lastMessageSignature = signature;
+    messages.innerHTML = "";
+    if (!list.length) {
+        const empty = document.createElement("p");
+        empty.textContent = "No messages yet. Send the first one.";
+        messages.appendChild(empty);
+    }
+    list.forEach(function(message) {
+        const line = document.createElement("div");
+        line.className = "message-line " + (message.from === "me" ? "mine" : "theirs");
+
+        const bubble = document.createElement("p");
+        bubble.textContent = (message.from === "me" ? "You: " : currentContact.name + ": ") + message.text;
+        line.appendChild(bubble);
+
+        if (message.from === "me") {
+            const deleteButton = document.createElement("button");
+            deleteButton.type = "button";
+            deleteButton.className = "delete-message";
+            deleteButton.textContent = "Delete";
+            deleteButton.onclick = function() { deleteMessage(message.id); };
+            line.appendChild(deleteButton);
+        }
+
+        messages.appendChild(line);
+    });
+    messages.scrollTop = messages.scrollHeight;
+}
+
+async function loadMessages(notifyIncoming) {
+    const response = await fetch("/api/messages?contact=" + encodeURIComponent(currentContact.id), { cache: "no-store" });
+    if (response.status === 401) sessionExpired();
+    if (!response.ok) throw new Error("Messages could not be loaded");
+    const result = await response.json();
+    showMessages(result.messages || [], Boolean(notifyIncoming));
+}
+
+function playNotificationSound() {
+    if (!audioContext) return;
+    try {
+        const oscillator = audioContext.createOscillator();
+        const volume = audioContext.createGain();
+        oscillator.frequency.value = 880;
+        volume.gain.setValueAtTime(0.0001, audioContext.currentTime);
+        volume.gain.exponentialRampToValueAtTime(0.12, audioContext.currentTime + 0.02);
+        volume.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.24);
+        oscillator.connect(volume);
+        volume.connect(audioContext.destination);
+        oscillator.start();
+        oscillator.stop(audioContext.currentTime + 0.25);
+    } catch (error) {}
+}
+
+function notifyIncomingMessage(message, contactName) {
+    const sender = contactName || (currentContact && currentContact.name) || "Pingdrop";
+    notificationStatus.textContent = "New message from " + sender + ": " + message.text;
+    if (notificationTimer) clearTimeout(notificationTimer);
+    notificationTimer = setTimeout(function() {
+        notificationStatus.textContent = "";
+    }, 8000);
+    playNotificationSound();
+    if ("Notification" in window && Notification.permission === "granted") {
+        try {
+            new Notification(sender + " sent a message", {
+                body: message.text,
+                tag: "pingdrop-message-" + message.id
+            });
+        } catch (error) {}
+    }
+}
+
+async function enableNotifications() {
+    if (!("Notification" in window)) {
+        notificationStatus.textContent = "This browser does not support notifications.";
+        return;
+    }
+
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!audioContext && AudioContextClass) audioContext = new AudioContextClass();
+    if (audioContext) await audioContext.resume();
+    const permission = await Notification.requestPermission();
+    if (permission === "granted") {
+        notificationButton.textContent = "Notifications enabled";
+        notificationStatus.textContent = "Windows notifications and sound are on.";
+        playNotificationSound();
+    } else {
+        notificationStatus.textContent = "Notifications were blocked in the browser.";
+    }
+}
+
+async function deleteMessage(messageId) {
+    if (!currentContact) return;
+    if (!(await confirmSession())) return;
+    chatStatus.textContent = "Deleting...";
+
+    try {
+        const response = await fetch("/api/messages", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ contactId: currentContact.id, messageId: messageId })
+        });
+        const result = await response.json();
+        if (response.status === 401) sessionExpired();
+        if (!response.ok) throw new Error(result.error || "Message could not be deleted");
+        showMessages(result.messages || []);
+        chatStatus.textContent = "Message deleted";
+    } catch (error) {
+        chatStatus.textContent = "Could not delete: " + error.message;
+    }
+}
+
+function stopLiveUpdates() {
+    stopCurrentLiveUpdates();
+    if (notificationStream) {
+        notificationStream.close();
+        notificationStream = null;
+    }
+}
+
+function stopCurrentLiveUpdates() {
+    if (messageStream) {
+        messageStream.close();
+        messageStream = null;
+    }
+    if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+    }
+}
+
+function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(function() {
+        if (!currentContact) return;
+        loadMessages(true).catch(function() {});
+    }, 1000);
+}
+
+function startLiveUpdates() {
+    if (!window.EventSource) {
+        startPolling();
+        return;
+    }
+
+    messageStream = new EventSource("/api/messages/stream?contact=" + encodeURIComponent(currentContact.id));
+    messageStream.onmessage = function(event) {
+        try {
+            const result = JSON.parse(event.data);
+            showMessages(result.messages || [], true);
+            chatStatus.textContent = "Live · messages are saved on the server.";
+        } catch (error) {}
+    };
+    messageStream.onerror = function() {
+        if (!messageStream) return;
+        messageStream.close();
+        messageStream = null;
+        chatStatus.textContent = "Live connection paused · checking for messages...";
+        startPolling();
+    };
+}
+
+function startGlobalNotifications() {
+    if (!window.EventSource || notificationStream) return;
+
+    notificationStream = new EventSource("/api/messages/stream");
+    notificationStream.onmessage = function(event) {
+        try {
+            const result = JSON.parse(event.data);
+            if (!result.contact) return;
+
+            const contactId = result.contact.id;
+            const known = knownMessageIdsByContact.get(contactId) || new Set();
+            const newMessages = (result.messages || []).filter(function(message) {
+                return message.from !== "me" && !known.has(message.id);
+            });
+            knownMessageIdsByContact.set(contactId, new Set((result.messages || []).map(function(message) { return message.id; })));
+
+            if (newMessages.length) notifyIncomingMessage(newMessages[newMessages.length - 1], result.contact.name);
+            if (currentContact && currentContact.id === contactId) showMessages(result.messages || [], false);
+        } catch (error) {}
+    };
+    notificationStream.onerror = function() {
+        if (!notificationStream) return;
+        notificationStream.close();
+        notificationStream = null;
+    };
+}
+
+function openChat(contact) {
+    stopCurrentLiveUpdates();
+    currentContact = contact;
+    knownMessageIds = new Set();
+    lastMessageSignature = "";
+    document.getElementById("messageForm").hidden = false;
+    document.getElementById("chatName").textContent = "Chat with " + contact.name;
+    chatStatus.textContent = "Connecting live chat...";
+    if (window.EventSource) {
+        startLiveUpdates();
+    } else {
+        loadMessages().then(function() {
+            chatStatus.textContent = "Messages are saved on the server.";
+        }).catch(function() {
+            chatStatus.textContent = "Messages could not be loaded. Restart the server and try again.";
+        });
+    }
+}
+
+search.oninput = showContacts;
+
+document.getElementById("addForm").onsubmit = function(event) {
+    event.preventDefault();
+    const input = document.getElementById("newName");
+    const name = input.value.trim();
+    if (!name || name.length > 80) return;
+
+    const id = "note:" + name;
+    if (contacts.some(function(contact) { return contact.id === id; })) return;
+    contacts.push({ id: id, name: name, kind: "note" });
+    savePrivateChats();
+    input.value = "";
+    search.value = "";
+    showContacts();
+};
+
+document.getElementById("messageForm").onsubmit = async function(event) {
+    event.preventDefault();
+    if (!currentContact) return;
+    if (!(await confirmSession())) return;
+
+    const input = document.getElementById("message");
+    const text = input.value.trim();
+    if (!text || text.length > 2000) return;
+
+    const button = event.target.querySelector("button");
+    button.disabled = true;
+    chatStatus.textContent = "Sending...";
+    try {
+        const response = await fetch("/api/messages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ contactId: currentContact.id, text: text })
+        });
+        const result = await response.json();
+        if (response.status === 401) sessionExpired();
+        if (!response.ok) throw new Error(result.error || "Message could not be sent");
+        input.value = "";
+        showMessages(result.messages || [], false);
+        chatStatus.textContent = "Delivered";
+    } catch (error) {
+        chatStatus.textContent = "Could not send: " + error.message;
+    } finally {
+        button.disabled = false;
+    }
+};
+
+async function loadBootstrap() {
+    const response = await fetch("/api/bootstrap", { cache: "no-store" });
+    if (response.status === 401) sessionExpired();
+    if (!response.ok) throw new Error("Not signed in");
+
+    const result = await response.json();
+    signedInUsername = result.user.username;
+    document.getElementById("userName").textContent = signedInUsername;
+    contacts = result.contacts || [];
+    savedPrivateChats().forEach(function(name) {
+        const id = "note:" + name;
+        if (!contacts.some(function(contact) { return contact.id === id; })) {
+            contacts.push({ id: id, name: name, kind: "note" });
+        }
+    });
+    showContacts();
+}
+
+loadBootstrap()
+    .then(function() {
+        startGlobalNotifications();
+    })
+    .catch(function() {
+        window.location.replace("index.html");
+    });
+
+document.getElementById("logout").onclick = function() {
+    stopLiveUpdates();
+    fetch("/api/logout", { method: "POST" })
+        .finally(function() { window.location.replace("index.html"); });
+};
+
+notificationButton.onclick = function() {
+    enableNotifications().catch(function() {
+        notificationStatus.textContent = "Notifications could not be enabled.";
+    });
+};
+
+if ("Notification" in window && Notification.permission === "granted") {
+    notificationButton.textContent = "Enable notification sound";
+    notificationStatus.textContent = "Windows notifications are enabled. Click the button once to unlock sound.";
+}
+
+window.addEventListener("beforeunload", stopLiveUpdates);
