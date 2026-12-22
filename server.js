@@ -4,7 +4,9 @@ const path = require("path");
 const crypto = require("crypto");
 const { promisify } = require("util");
 
-const port = Number(process.env.PINGDROP_PORT) || 5500;
+// Render supplies PORT at runtime. Keep PINGDROP_PORT for local testing.
+const port = Number(process.env.PORT || process.env.PINGDROP_PORT) || 5500;
+const host = process.env.HOST || (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
 const siteFolder = __dirname;
 const dataFolder = process.env.PINGDROP_DATA_DIR || path.join(siteFolder, "data");
 const usersFile = path.join(dataFolder, "users.json");
@@ -662,8 +664,8 @@ const server = http.createServer(async function(request, response) {
 function startServer() {
     prepareUserFile();
     loadSessions();
-    server.listen(port, "127.0.0.1", function() {
-        console.log("Pingdrop is running at http://127.0.0.1:" + port);
+    server.listen(port, host, function() {
+        console.log("Pingdrop is running at http://" + host + ":" + port);
     });
 }
 
