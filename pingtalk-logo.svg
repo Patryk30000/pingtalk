@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 180" role="img" aria-labelledby="logoTitle logoDescription">
+  <title id="logoTitle">Pingtalk</title>
+  <desc id="logoDescription">Pingtalk logo with colorful bubbles and a chat mark</desc>
+  <g transform="translate(16 12)">
+    <circle cx="78" cy="78" r="58" fill="#ffeb00"/>
+    <circle cx="132" cy="40" r="28" fill="#ff8120"/>
+    <circle cx="36" cy="126" r="22" fill="#20b34b"/>
+    <path d="M52 76c0-22 18-40 40-40s40 18 40 40-18 40-40 40c-8 0-15-2-22-6l-20 12 7-23c-2-7-3-15-3-23Z" fill="#1c1c1c"/>
+    <circle cx="79" cy="76" r="5" fill="#ffeb00"/>
+    <circle cx="94" cy="76" r="5" fill="#ffeb00"/>
+    <circle cx="109" cy="76" r="5" fill="#ffeb00"/>
+  </g>
+  <text x="190" y="112" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="76" font-weight="700" letter-spacing="-3">Pingtalk</text>
+</svg>

@@ -14,7 +14,7 @@ async function sendForm(url, form, message) {
 
         if (!response.ok) {
             message.textContent = response.status === 404
-                ? "This is the static Live Server. Start Pingdrop with npm start instead."
+                ? "This is the static Live Server. Start Pingtalk with npm start instead."
                 : result.error || "Something went wrong.";
             return;
         }

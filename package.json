@@ -1,8 +1,8 @@
 {
-  "name": "pingdrop",
+  "name": "pingtalk",
   "version": "1.0.0",
   "private": true,
-  "description": "A small Pingdrop messaging site with username and PIN authentication",
+  "description": "A small Pingtalk messaging site with username and PIN authentication",
   "scripts": {
     "start": "node server.js"
   }

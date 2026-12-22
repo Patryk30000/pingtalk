@@ -4,11 +4,11 @@ const path = require("path");
 const crypto = require("crypto");
 const { promisify } = require("util");
 
-// Render supplies PORT at runtime. Keep PINGDROP_PORT for local testing.
-const port = Number(process.env.PORT || process.env.PINGDROP_PORT) || 5500;
+// Render supplies PORT at runtime. Keep the named variables for local setups.
+const port = Number(process.env.PORT || process.env.PINGTALK_PORT || process.env.PINGDROP_PORT) || 5500;
 const host = process.env.HOST || (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
 const siteFolder = __dirname;
-const dataFolder = process.env.PINGDROP_DATA_DIR || path.join(siteFolder, "data");
+const dataFolder = process.env.PINGTALK_DATA_DIR || process.env.PINGDROP_DATA_DIR || path.join(siteFolder, "data");
 const usersFile = path.join(dataFolder, "users.json");
 const messagesFile = path.join(dataFolder, "messages.json");
 const sessionsFile = path.join(dataFolder, "sessions.json");
@@ -115,12 +115,12 @@ function isSecureRequest(request) {
 }
 
 function sessionCookieName(request) {
-    return isSecureRequest(request) ? "__Host-pingdrop_session" : "pingdrop_session";
+    return isSecureRequest(request) ? "__Host-pingtalk_session" : "pingtalk_session";
 }
 
 function sessionToken(request) {
     const cookies = readCookies(request);
-    return cookies[sessionCookieName(request)] || cookies["pingdrop_session"] || cookies["__Host-pingdrop_session"];
+    return cookies[sessionCookieName(request)] || cookies["pingtalk_session"] || cookies["__Host-pingtalk_session"] || cookies["pingdrop_session"] || cookies["__Host-pingdrop_session"];
 }
 
 function tokenDigest(token) {
@@ -269,7 +269,7 @@ function isSameOrigin(request) {
 
 function contactListFor(username) {
     const contacts = [
-        { id: "bot", name: "Pingdrop Bot", kind: "bot" },
+        { id: "bot", name: "Pingtalk Bot", kind: "bot" },
         { id: "saved", name: "Saved Messages", kind: "saved" }
     ];
     const usernameKey = username.toLowerCase();
@@ -285,7 +285,7 @@ function contactListFor(username) {
 
 function findContact(username, contactId) {
     contactId = typeof contactId === "string" ? contactId.trim() : "";
-    if (contactId === "bot") return { id: "bot", name: "Pingdrop Bot", kind: "bot" };
+    if (contactId === "bot") return { id: "bot", name: "Pingtalk Bot", kind: "bot" };
     if (contactId === "saved") return { id: "saved", name: "Saved Messages", kind: "saved" };
     if (/^note:[a-zA-Z0-9 ._-]{1,80}$/.test(contactId)) {
         return { id: contactId, name: contactId.slice(5), kind: "note" };
@@ -321,7 +321,7 @@ function messagesForClient(messages, username) {
 function botReply(text) {
     const lowerText = text.toLowerCase();
     if (lowerText.includes("hello") || lowerText.includes("hi")) {
-        return "Hey! I am Pingdrop Bot. You can message me whenever you want.";
+        return "Hey! I am Pingtalk Bot. You can message me whenever you want.";
     }
     if (lowerText.includes("help")) {
         return "Try Saved Messages for notes, or send me a message to test the chat.";
@@ -345,7 +345,7 @@ function contactForConversation(username, key) {
     const soloPrefix = "solo:" + usernameKey + ":";
     if (key.startsWith(soloPrefix)) {
         const contactId = key.slice(soloPrefix.length);
-        if (contactId === "bot") return { id: "bot", name: "Pingdrop Bot", kind: "bot" };
+        if (contactId === "bot") return { id: "bot", name: "Pingtalk Bot", kind: "bot" };
         if (contactId === "saved") return { id: "saved", name: "Saved Messages", kind: "saved" };
         if (contactId.startsWith("note:")) return { id: contactId, name: contactId.slice(5), kind: "note" };
     }
@@ -390,7 +390,7 @@ async function handleApi(request, response, route) {
         try {
             return sendJson(request, response, 200, { user: publicUser(username), contacts: contactListFor(username) });
         } catch (error) {
-            return sendJson(request, response, 500, { error: "Pingdrop could not load your account." });
+            return sendJson(request, response, 500, { error: "Pingtalk could not load your account." });
         }
     }
 
@@ -640,8 +640,10 @@ const staticFiles = {
     "/auth.js": "auth.js",
     "/contacts.js": "contacts.js",
     "/background.png": "background.png",
-    "/pingdrop-logo.svg": "pingdrop-logo.svg",
-    "/pingdrop-logo.png": "pingdrop-logo.png"
+    "/pingtalk-logo.svg": "pingtalk-logo.svg",
+    "/pingtalk-logo.png": "pingtalk-logo.png",
+    "/pingdrop-logo.svg": "pingtalk-logo.svg",
+    "/pingdrop-logo.png": "pingtalk-logo.png"
 };
 
 const server = http.createServer(async function(request, response) {
@@ -665,7 +667,7 @@ function startServer() {
     prepareUserFile();
     loadSessions();
     server.listen(port, host, function() {
-        console.log("Pingdrop is running at http://" + host + ":" + port);
+        console.log("Pingtalk is running at http://" + host + ":" + port);
     });
 }
 

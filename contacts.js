@@ -41,13 +41,13 @@ async function confirmSession() {
 }
 
 function savedPrivateChats() {
-    try { return JSON.parse(localStorage.getItem("pingdrop-private-chats") || "[]"); }
+    try { return JSON.parse(localStorage.getItem("pingtalk-private-chats") || localStorage.getItem("pingdrop-private-chats") || "[]"); }
     catch (error) { return []; }
 }
 
 function savePrivateChats() {
     const names = contacts.filter(function(contact) { return contact.kind === "note"; }).map(function(contact) { return contact.name; });
-    localStorage.setItem("pingdrop-private-chats", JSON.stringify(names));
+    localStorage.setItem("pingtalk-private-chats", JSON.stringify(names));
 }
 
 function showContacts() {
@@ -142,7 +142,7 @@ function playNotificationSound() {
 }
 
 function notifyIncomingMessage(message, contactName) {
-    const sender = contactName || (currentContact && currentContact.name) || "Pingdrop";
+    const sender = contactName || (currentContact && currentContact.name) || "Pingtalk";
     notificationStatus.textContent = "New message from " + sender + ": " + message.text;
     if (notificationTimer) clearTimeout(notificationTimer);
     notificationTimer = setTimeout(function() {
@@ -153,7 +153,7 @@ function notifyIncomingMessage(message, contactName) {
         try {
             new Notification(sender + " sent a message", {
                 body: message.text,
-                tag: "pingdrop-message-" + message.id
+                tag: "pingtalk-message-" + message.id
             });
         } catch (error) {}
     }
