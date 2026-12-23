@@ -10,6 +10,8 @@ let knownMessageIdsByContact = new Map();
 let audioContext = null;
 let notificationTimer = null;
 let signedInUsername = "";
+let messageRequestSequence = 0;
+let pollInFlight = false;
 
 const contactList = document.getElementById("contacts");
 const search = document.getElementById("search");
@@ -118,10 +120,14 @@ function showMessages(list, notifyIncoming) {
 }
 
 async function loadMessages(notifyIncoming) {
-    const response = await fetch("/api/messages?contact=" + encodeURIComponent(currentContact.id), { cache: "no-store" });
+    if (!currentContact) return;
+    const contactId = currentContact.id;
+    const requestId = ++messageRequestSequence;
+    const response = await fetch("/api/messages?contact=" + encodeURIComponent(contactId), { cache: "no-store" });
     if (response.status === 401) sessionExpired();
-    if (!response.ok) throw new Error("Messages could not be loaded");
-    const result = await response.json();
+    const result = await response.json().catch(function() { return {}; });
+    if (!response.ok) throw new Error(result.error || "Messages could not be loaded");
+    if (!currentContact || currentContact.id !== contactId || requestId !== messageRequestSequence) return;
     showMessages(result.messages || [], Boolean(notifyIncoming));
 }
 
@@ -192,7 +198,7 @@ async function deleteMessage(messageId) {
         const result = await response.json();
         if (response.status === 401) sessionExpired();
         if (!response.ok) throw new Error(result.error || "Message could not be deleted");
-        showMessages(result.messages || []);
+        await loadMessages(false);
         chatStatus.textContent = "Message deleted";
     } catch (error) {
         chatStatus.textContent = "Could not delete: " + error.message;
@@ -223,7 +229,11 @@ function startPolling() {
     pollTimer = setInterval(function() {
         if (!currentContact) return;
         // Keep the visible conversation authoritative even if a proxy delays SSE.
-        loadMessages(!window.EventSource).catch(function() {});
+        if (pollInFlight) return;
+        pollInFlight = true;
+        loadMessages(!window.EventSource).catch(function(error) {
+            if (currentContact) chatStatus.textContent = "Sync failed: " + error.message;
+        }).finally(function() { pollInFlight = false; });
     }, 1000);
 }
 
@@ -236,8 +246,8 @@ function startLiveUpdates() {
     messageStream = new EventSource("/api/messages/stream?contact=" + encodeURIComponent(currentContact.id));
     messageStream.onmessage = function(event) {
         try {
-            const result = JSON.parse(event.data);
-            showMessages(result.messages || [], true);
+            JSON.parse(event.data);
+            loadMessages(true).catch(function() {});
             chatStatus.textContent = "Live · messages are saved on the server.";
         } catch (error) {}
     };
@@ -281,6 +291,7 @@ function startGlobalNotifications() {
 
 function openChat(contact) {
     stopCurrentLiveUpdates();
+    messageRequestSequence++;
     currentContact = contact;
     knownMessageIds = new Set();
     lastMessageSignature = "";
@@ -339,7 +350,7 @@ document.getElementById("messageForm").onsubmit = async function(event) {
         if (response.status === 401) sessionExpired();
         if (!response.ok) throw new Error(result.error || "Message could not be sent");
         input.value = "";
-        showMessages(result.messages || [], false);
+        await loadMessages(false);
         chatStatus.textContent = "Delivered";
     } catch (error) {
         chatStatus.textContent = "Could not send: " + error.message;

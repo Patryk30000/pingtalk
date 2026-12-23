@@ -378,6 +378,10 @@ function publicUser(username) {
 }
 
 async function handleApi(request, response, route) {
+    if (route === "/api/health" && request.method === "GET") {
+        return sendJson(request, response, 200, { ok: true, service: "Pingtalk", apiVersion: 1 });
+    }
+
     if (route === "/api/me" && request.method === "GET") {
         const username = currentUser(request);
         if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
@@ -666,9 +670,20 @@ const server = http.createServer(async function(request, response) {
 function startServer() {
     prepareUserFile();
     loadSessions();
+    server.once("error", function(error) {
+        if (error.code === "EADDRINUSE") {
+            console.error("Pingtalk could not start because " + host + ":" + port + " is already in use.");
+            console.error("Close the other server, or use the existing server instead of starting a second one.");
+        } else {
+            console.error("Pingtalk could not start: " + error.message);
+        }
+        process.exitCode = 1;
+    });
     server.listen(port, host, function() {
         console.log("Pingtalk is running at http://" + host + ":" + port);
+        console.log("Health check: http://" + host + ":" + port + "/api/health");
     });
+    return server;
 }
 
 prepareUserFile();

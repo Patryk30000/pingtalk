@@ -4,6 +4,7 @@
   "private": true,
   "description": "A small Pingtalk messaging site with username and PIN authentication",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "open": "node open-pingtalk.js"
   }
 }
