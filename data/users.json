@@ -1,1 +1,10 @@
-[]
+[
+  {
+    "username": "patryk_coder",
+    "usernameKey": "patryk_coder",
+    "salt": "e6ef5aa5ead6b9271aaeec9fab12a0fc",
+    "pinHash": "73abe8efb1642b9c2ff7e5aa6c3dfad1ac83b1a44bf2e93cd308bf4f3a10934643166af203af8512d2559fbc577b3d6f478da9d8374404db18a2b5d98ff399cf",
+    "hashVersion": 2,
+    "createdAt": "2026-12-23T07:37:12.504Z"
+  }
+]
