@@ -1,5 +1,6 @@
 let contacts = [];
 let currentContact = null;
+let groupForMemberEdit = null;
 let messageStream = null;
 let notificationStream = null;
 let pollTimer = null;
@@ -40,16 +41,6 @@ async function confirmSession() {
         return false;
     }
     return true;
-}
-
-function savedPrivateChats() {
-    try { return JSON.parse(localStorage.getItem("pingtalk-private-chats") || localStorage.getItem("pingdrop-private-chats") || "[]"); }
-    catch (error) { return []; }
-}
-
-function savePrivateChats() {
-    const names = contacts.filter(function(contact) { return contact.kind === "note"; }).map(function(contact) { return contact.name; });
-    localStorage.setItem("pingtalk-private-chats", JSON.stringify(names));
 }
 
 function setChatStatus(message) {
@@ -114,15 +105,30 @@ function showContacts() {
         button.textContent = "Message";
         button.onclick = function() { openChat(contact); };
 
-        row.append(circle, label, button);
+        const actions = document.createElement("div");
+        actions.className = "contact-actions";
+        actions.appendChild(button);
         if (contact.kind === "user") {
             const blockButton = document.createElement("button");
             blockButton.className = "block-contact";
             blockButton.textContent = contact.blocked ? "Unblock" : "Block";
             blockButton.setAttribute("aria-label", (contact.blocked ? "Unblock " : "Block ") + contact.name);
             blockButton.onclick = function() { changeContactBlock(contact, blockButton); };
-            row.appendChild(blockButton);
+            actions.appendChild(blockButton);
         }
+        if (contact.kind === "group" && contact.canManage) {
+            const addPeopleButton = document.createElement("button");
+            addPeopleButton.textContent = "Add people";
+            addPeopleButton.setAttribute("aria-label", "Add people to " + contact.name);
+            addPeopleButton.onclick = function() {
+                groupForMemberEdit = contact;
+                document.getElementById("groupMemberTitle").textContent = "Add people to " + contact.name;
+                document.getElementById("groupMemberForm").hidden = false;
+                document.getElementById("groupMemberUsername").focus();
+            };
+            actions.appendChild(addPeopleButton);
+        }
+        row.append(circle, label, actions);
         contactList.appendChild(row);
     });
 }
@@ -132,7 +138,13 @@ function showMessages(list, notifyIncoming) {
         const newMessages = list.filter(function(message) {
             return message.from !== "me" && !knownMessageIds.has(message.id);
         });
-        if (newMessages.length) notifyIncomingMessage(newMessages[newMessages.length - 1]);
+        if (newMessages.length) {
+            const latest = newMessages[newMessages.length - 1];
+            const sender = currentContact && currentContact.kind === "group"
+                ? (latest.fromName || "Group member") + " in " + currentContact.name
+                : undefined;
+            notifyIncomingMessage(latest, sender);
+        }
     }
 
     knownMessageIds = new Set(list.map(function(message) { return message.id; }));
@@ -151,7 +163,11 @@ function showMessages(list, notifyIncoming) {
         line.className = "message-line " + (message.from === "me" ? "mine" : "theirs");
 
         const bubble = document.createElement("p");
-        bubble.textContent = (message.from === "me" ? "You: " : currentContact.name + ": ") + message.text;
+        let senderName = "You";
+        if (message.from !== "me") {
+            senderName = currentContact.kind === "group" ? (message.fromName || "Group member") : currentContact.name;
+        }
+        bubble.textContent = senderName + ": " + message.text;
         line.appendChild(bubble);
 
         if (message.from === "me") {
@@ -325,7 +341,13 @@ function startGlobalNotifications() {
             });
             knownMessageIdsByContact.set(contactId, new Set((result.messages || []).map(function(message) { return message.id; })));
 
-            if (newMessages.length) notifyIncomingMessage(newMessages[newMessages.length - 1], result.contact.name);
+            if (newMessages.length) {
+                const latest = newMessages[newMessages.length - 1];
+                const sender = result.contact.kind === "group"
+                    ? (latest.fromName || "Group member") + " in " + result.contact.name
+                    : result.contact.name;
+                notifyIncomingMessage(latest, sender);
+            }
             if (currentContact && currentContact.id === contactId) {
                 loadMessages(false).catch(function() {});
             }
@@ -346,7 +368,9 @@ function openChat(contact) {
     lastMessageSignature = "";
     document.getElementById("messageForm").hidden = false;
     updateMessageAvailability();
-    document.getElementById("chatName").textContent = "Chat with " + contact.name;
+    document.getElementById("chatName").textContent = contact.kind === "group"
+        ? "Group chat: " + contact.name
+        : "Chat with " + contact.name;
     setChatStatus("Connecting live chat...");
     if (window.EventSource) {
         startLiveUpdates();
@@ -363,19 +387,109 @@ function openChat(contact) {
 
 search.oninput = showContacts;
 
-document.getElementById("addForm").onsubmit = function(event) {
-    event.preventDefault();
-    const input = document.getElementById("newName");
-    const name = input.value.trim();
-    if (!name || name.length > 80) return;
+document.getElementById("showGroupForm").onclick = function() {
+    const form = document.getElementById("createGroupForm");
+    form.hidden = !form.hidden;
+    if (!form.hidden) document.getElementById("groupName").focus();
+};
 
-    const id = "note:" + name;
-    if (contacts.some(function(contact) { return contact.id === id; })) return;
-    contacts.push({ id: id, name: name, kind: "note" });
-    savePrivateChats();
-    input.value = "";
-    search.value = "";
-    showContacts();
+document.getElementById("createGroupForm").onsubmit = async function(event) {
+    event.preventDefault();
+    if (!(await confirmSession())) return;
+    const input = document.getElementById("groupName");
+    const name = input.value.trim();
+    if (!name) return;
+
+    const button = event.target.querySelector("button[type=submit]");
+    button.disabled = true;
+    chatStatus.textContent = "Creating group...";
+    try {
+        const response = await fetch("/api/groups", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: name })
+        });
+        const result = await response.json();
+        if (response.status === 401) sessionExpired();
+        if (!response.ok) throw new Error(result.error || "Group could not be created");
+        contacts = result.contacts || contacts;
+        input.value = "";
+        event.target.hidden = true;
+        showContacts();
+        const group = contacts.find(function(contact) { return contact.id === "group:" + result.groupId; });
+        if (group) openChat(group);
+    } catch (error) {
+        chatStatus.textContent = "Could not create group: " + error.message;
+    } finally {
+        button.disabled = false;
+    }
+};
+
+document.getElementById("groupMemberForm").onsubmit = async function(event) {
+    event.preventDefault();
+    if (!groupForMemberEdit || !(await confirmSession())) return;
+    const input = document.getElementById("groupMemberUsername");
+    const username = input.value.trim();
+    if (!username) return;
+
+    const button = event.target.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+        const response = await fetch("/api/groups/" + encodeURIComponent(groupForMemberEdit.id.slice(6)) + "/members", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: username })
+        });
+        const result = await response.json();
+        if (response.status === 401) sessionExpired();
+        if (!response.ok) throw new Error(result.error || "Group member could not be added");
+
+        contacts = result.contacts || contacts;
+        groupForMemberEdit = contacts.find(function(contact) { return contact.id === groupForMemberEdit.id; }) || groupForMemberEdit;
+        if (currentContact && currentContact.id === groupForMemberEdit.id) currentContact = groupForMemberEdit;
+        input.value = "";
+        showContacts();
+        chatStatus.textContent = result.addedUsername + " was added to " + result.groupName + ".";
+    } catch (error) {
+        chatStatus.textContent = "Could not add group member: " + error.message;
+    } finally {
+        button.disabled = false;
+    }
+};
+
+document.getElementById("addForm").onsubmit = async function(event) {
+    event.preventDefault();
+    if (!(await confirmSession())) return;
+    const input = document.getElementById("newName");
+    const username = input.value.trim();
+    if (!username) return;
+
+    const button = event.target.querySelector("button");
+    button.disabled = true;
+    chatStatus.textContent = "Adding contact...";
+    try {
+        const response = await fetch("/api/contacts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: username })
+        });
+        const result = await response.json();
+        if (response.status === 401) sessionExpired();
+        if (!response.ok) throw new Error(result.error || "Contact could not be added");
+
+        contacts = result.contacts || contacts;
+        input.value = "";
+        search.value = "";
+        showContacts();
+        const addedContact = contacts.find(function(contact) {
+            return contact.kind === "user" && contact.name.toLowerCase() === username.toLowerCase();
+        });
+        if (addedContact) openChat(addedContact);
+    } catch (error) {
+        chatStatus.textContent = "Could not add contact: " + error.message;
+    } finally {
+        button.disabled = false;
+    }
 };
 
 document.getElementById("messageForm").onsubmit = async function(event) {
@@ -418,12 +532,6 @@ async function loadBootstrap() {
     signedInUsername = result.user.username;
     document.getElementById("userName").textContent = signedInUsername;
     contacts = result.contacts || [];
-    savedPrivateChats().forEach(function(name) {
-        const id = "note:" + name;
-        if (!contacts.some(function(contact) { return contact.id === id; })) {
-            contacts.push({ id: id, name: name, kind: "note" });
-        }
-    });
     showContacts();
 }
 

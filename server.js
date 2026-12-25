@@ -14,6 +14,8 @@ const dataFolder = process.env.PINGTALK_DATA_DIR || process.env.PINGDROP_DATA_DI
 const usersFile = path.join(dataFolder, "users.json");
 const messagesFile = path.join(dataFolder, "messages.json");
 const blocksFile = path.join(dataFolder, "blocks.json");
+const contactsFile = path.join(dataFolder, "contacts.json");
+const groupsFile = path.join(dataFolder, "groups.json");
 const sessionsFile = path.join(dataFolder, "sessions.json");
 const sessions = new Map();
 const authAttempts = new Map();
@@ -31,6 +33,8 @@ function prepareUserFile() {
     if (!fs.existsSync(usersFile)) fs.writeFileSync(usersFile, "[]");
     if (!fs.existsSync(messagesFile)) fs.writeFileSync(messagesFile, "{}");
     if (!fs.existsSync(blocksFile)) fs.writeFileSync(blocksFile, "{}");
+    if (!fs.existsSync(contactsFile)) fs.writeFileSync(contactsFile, "{}");
+    if (!fs.existsSync(groupsFile)) fs.writeFileSync(groupsFile, "{}");
     if (!fs.existsSync(sessionsFile)) fs.writeFileSync(sessionsFile, "[]");
 }
 
@@ -85,6 +89,32 @@ function writeBlocks(blocks) {
 function hasBlocked(blocks, username, contactUsername) {
     const blockedUsers = blocks[username.toLowerCase()];
     return Array.isArray(blockedUsers) && blockedUsers.includes(contactUsername.toLowerCase());
+}
+
+function readContactLists() {
+    prepareUserFile();
+    const contactLists = JSON.parse(fs.readFileSync(contactsFile, "utf8"));
+    if (!contactLists || Array.isArray(contactLists) || typeof contactLists !== "object") {
+        throw new Error("The contact list file is not an object.");
+    }
+    return contactLists;
+}
+
+function writeContactLists(contactLists) {
+    fs.writeFileSync(contactsFile, JSON.stringify(contactLists, null, 2), { encoding: "utf8", mode: 0o600 });
+}
+
+function readGroups() {
+    prepareUserFile();
+    const groups = JSON.parse(fs.readFileSync(groupsFile, "utf8"));
+    if (!groups || Array.isArray(groups) || typeof groups !== "object") {
+        throw new Error("The group file is not an object.");
+    }
+    return groups;
+}
+
+function writeGroups(groups) {
+    fs.writeFileSync(groupsFile, JSON.stringify(groups, null, 2), { encoding: "utf8", mode: 0o600 });
 }
 
 function loadSessions() {
@@ -296,11 +326,26 @@ function contactListFor(username) {
     ];
     const usernameKey = username.toLowerCase();
     const blocks = readBlocks();
+    const contactLists = readContactLists();
+    const savedKeys = Array.isArray(contactLists[usernameKey]) ? contactLists[usernameKey] : [];
 
     readUsers().forEach(function(user) {
-        if (user.usernameKey !== usernameKey) {
+        if (user.usernameKey !== usernameKey && savedKeys.includes(user.usernameKey)) {
             contacts.push({ id: "user:" + user.usernameKey, name: user.username, kind: "user", blocked: hasBlocked(blocks, usernameKey, user.usernameKey) });
         }
+    });
+
+    const groups = readGroups();
+    Object.keys(groups).forEach(function(groupId) {
+        const group = groups[groupId];
+        if (!group || !Array.isArray(group.members) || !group.members.includes(usernameKey)) return;
+        contacts.push({
+            id: "group:" + groupId,
+            name: group.name,
+            kind: "group",
+            canManage: group.owner === usernameKey,
+            memberCount: group.members.length
+        });
     });
 
     return contacts;
@@ -310,6 +355,19 @@ function findContact(username, contactId) {
     contactId = typeof contactId === "string" ? contactId.trim() : "";
     if (contactId === "bot") return { id: "bot", name: "Pingtalk Bot", kind: "bot" };
     if (contactId === "saved") return { id: "saved", name: "Saved Messages", kind: "saved" };
+    if (/^group:[a-f0-9]{32}$/i.test(contactId)) {
+        const groupId = contactId.slice(6).toLowerCase();
+        const group = readGroups()[groupId];
+        const usernameKey = username.toLowerCase();
+        if (!group || !Array.isArray(group.members) || !group.members.includes(usernameKey)) return null;
+        return {
+            id: "group:" + groupId,
+            name: group.name,
+            kind: "group",
+            canManage: group.owner === usernameKey,
+            memberCount: group.members.length
+        };
+    }
     if (/^note:[a-zA-Z0-9 ._-]{1,80}$/.test(contactId)) {
         return { id: contactId, name: contactId.slice(5), kind: "note" };
     }
@@ -320,11 +378,15 @@ function findContact(username, contactId) {
         return item.usernameKey === contactKey && item.usernameKey !== username.toLowerCase();
     });
     if (!user) return null;
+    const contactLists = readContactLists();
+    const savedKeys = contactLists[username.toLowerCase()];
+    if (!Array.isArray(savedKeys) || !savedKeys.includes(user.usernameKey)) return null;
     return { id: contactId, name: user.username, kind: "user", usernameKey: user.usernameKey };
 }
 
 function conversationKey(username, contact) {
     const usernameKey = username.toLowerCase();
+    if (contact.kind === "group") return contact.id;
     if (contact.kind === "user") {
         return "dm:" + [usernameKey, contact.usernameKey].sort().join(":");
     }
@@ -337,7 +399,7 @@ function messagesForClient(messages, username) {
         let from = "them";
         if (message.from === usernameKey) from = "me";
         if (message.from === "bot") from = "bot";
-        return { id: message.id, from: from, text: message.text, createdAt: message.createdAt };
+        return { id: message.id, from: from, fromName: message.fromName || "", text: message.text, createdAt: message.createdAt };
     });
 }
 
@@ -357,9 +419,22 @@ function botReply(text) {
 
 function contactForConversation(username, key) {
     const usernameKey = username.toLowerCase();
+    if (key.startsWith("group:")) {
+        const groupId = key.slice(6);
+        const group = readGroups()[groupId];
+        if (!group || !Array.isArray(group.members) || !group.members.includes(usernameKey)) return null;
+        return {
+            id: "group:" + groupId,
+            name: group.name,
+            kind: "group",
+            canManage: group.owner === usernameKey,
+            memberCount: group.members.length
+        };
+    }
     const dmPrefix = "dm:";
     if (key.startsWith(dmPrefix)) {
         const people = key.slice(dmPrefix.length).split(":");
+        if (!people.includes(usernameKey)) return null;
         const otherKey = people.find(function(person) { return person !== usernameKey; });
         const user = readUsers().find(function(item) { return item.usernameKey === otherKey; });
         return { id: "user:" + otherKey, name: user ? user.username : otherKey, kind: "user" };
@@ -388,7 +463,8 @@ function notifyMessageStreams(key, conversation) {
     messageStreams.forEach(function(stream) {
         if (stream.global) {
             try {
-                sendStreamUpdate(stream, conversation, contactForConversation(stream.username, key));
+                const contact = contactForConversation(stream.username, key);
+                if (contact) sendStreamUpdate(stream, conversation, contact);
             } catch (error) {}
         } else if (stream.key === key) {
             sendStreamUpdate(stream, conversation, stream.contact);
@@ -426,6 +502,123 @@ async function handleApi(request, response, route) {
         if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
         try { return sendJson(request, response, 200, { contacts: contactListFor(username) }); }
         catch (error) { return sendJson(request, response, 500, { error: "Contacts are unavailable." }); }
+    }
+
+    if (route === "/api/contacts" && request.method === "POST") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+            return sendJson(request, response, 415, { error: "JSON form data is required." });
+        }
+
+        let data;
+        try { data = await readBody(request); }
+        catch (error) { return sendJson(request, response, 400, { error: "Please send a username." }); }
+
+        const requestedName = typeof data.username === "string" ? data.username.trim() : "";
+        if (!/^[a-zA-Z0-9_]{3,32}$/.test(requestedName)) {
+            return sendJson(request, response, 400, { error: "Usernames must be 3-32 letters, numbers, or underscores." });
+        }
+
+        try {
+            const usernameKey = username.toLowerCase();
+            const target = readUsers().find(function(user) { return user.usernameKey === requestedName.toLowerCase(); });
+            if (!target) return sendJson(request, response, 404, { error: "No account has that username." });
+            if (target.usernameKey === usernameKey) return sendJson(request, response, 400, { error: "You cannot add yourself." });
+
+            const contactLists = readContactLists();
+            const savedKeys = Array.isArray(contactLists[usernameKey]) ? contactLists[usernameKey] : [];
+            if (!savedKeys.includes(target.usernameKey)) savedKeys.push(target.usernameKey);
+            contactLists[usernameKey] = savedKeys;
+            writeContactLists(contactLists);
+
+            return sendJson(request, response, 200, { contacts: contactListFor(username) });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "The contact could not be added." });
+        }
+    }
+
+    if (route === "/api/groups" && request.method === "POST") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+            return sendJson(request, response, 415, { error: "JSON form data is required." });
+        }
+
+        let data;
+        try { data = await readBody(request); }
+        catch (error) { return sendJson(request, response, 400, { error: "Please send a group name." }); }
+
+        const name = typeof data.name === "string" ? data.name.trim() : "";
+        if (!name || name.length > 60) return sendJson(request, response, 400, { error: "Group names must contain 1-60 characters." });
+
+        try {
+            const groupId = crypto.randomBytes(16).toString("hex");
+            const usernameKey = username.toLowerCase();
+            const groups = readGroups();
+            groups[groupId] = {
+                id: groupId,
+                name: name,
+                owner: usernameKey,
+                members: [usernameKey],
+                createdAt: new Date().toISOString()
+            };
+            writeGroups(groups);
+            return sendJson(request, response, 201, { contacts: contactListFor(username), groupId: groupId });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "The group could not be created." });
+        }
+    }
+
+    const groupMembersRoute = route.match(/^\/api\/groups\/([a-f0-9]{32})\/members$/i);
+    if (groupMembersRoute && request.method === "POST") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+            return sendJson(request, response, 415, { error: "JSON form data is required." });
+        }
+
+        let data;
+        try { data = await readBody(request); }
+        catch (error) { return sendJson(request, response, 400, { error: "Please send a username." }); }
+
+        const requestedName = typeof data.username === "string" ? data.username.trim() : "";
+        if (!/^[a-zA-Z0-9_]{3,32}$/.test(requestedName)) {
+            return sendJson(request, response, 400, { error: "Usernames must be 3-32 letters, numbers, or underscores." });
+        }
+
+        try {
+            const groups = readGroups();
+            const groupId = groupMembersRoute[1].toLowerCase();
+            const group = groups[groupId];
+            const usernameKey = username.toLowerCase();
+            if (!group || !Array.isArray(group.members) || !group.members.includes(usernameKey)) {
+                return sendJson(request, response, 404, { error: "Group not found." });
+            }
+            if (group.owner !== usernameKey) {
+                return sendJson(request, response, 403, { error: "Only the group creator can add people." });
+            }
+            const target = readUsers().find(function(user) { return user.usernameKey === requestedName.toLowerCase(); });
+            if (!target) return sendJson(request, response, 404, { error: "No account has that username." });
+            if (group.members.includes(target.usernameKey)) {
+                return sendJson(request, response, 409, { error: "That account is already in this group." });
+            }
+            if (group.members.length >= 100) return sendJson(request, response, 409, { error: "This group already has 100 members." });
+
+            group.members.push(target.usernameKey);
+            groups[groupId] = group;
+            writeGroups(groups);
+            return sendJson(request, response, 200, {
+                contacts: contactListFor(username),
+                addedUsername: target.username,
+                groupName: group.name
+            });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "The group member could not be added." });
+        }
     }
 
     if (route === "/api/blocks" && (request.method === "POST" || request.method === "DELETE")) {
@@ -553,10 +746,10 @@ async function handleApi(request, response, route) {
             const allMessages = readMessages();
             const key = conversationKey(username, contact);
             if (!Array.isArray(allMessages[key])) allMessages[key] = [];
-            allMessages[key].push({ id: crypto.randomBytes(16).toString("hex"), from: username.toLowerCase(), text: text, createdAt: new Date().toISOString() });
+            allMessages[key].push({ id: crypto.randomBytes(16).toString("hex"), from: username.toLowerCase(), fromName: username, text: text, createdAt: new Date().toISOString() });
 
             if (contact.kind === "bot") {
-                allMessages[key].push({ id: crypto.randomBytes(16).toString("hex"), from: "bot", text: botReply(text), createdAt: new Date().toISOString() });
+                allMessages[key].push({ id: crypto.randomBytes(16).toString("hex"), from: "bot", fromName: "Pingtalk Bot", text: botReply(text), createdAt: new Date().toISOString() });
             }
 
             writeMessages(allMessages);

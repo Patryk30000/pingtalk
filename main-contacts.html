@@ -45,21 +45,44 @@
             cursor: pointer;
         }
 
-        #search, #newName {
+        #search, #newName, #groupName, #groupMemberUsername {
             width: 100%;
             margin-bottom: 8px;
         }
 
+        #showGroupForm {
+            width: 100%;
+            margin-top: 12px;
+            text-align: left;
+        }
+
+        #createGroupForm, #groupMemberForm { margin-top: 12px; }
+        #groupMemberTitle { overflow-wrap: anywhere; }
+
         .contact {
-            display: flex;
+            display: grid;
+            grid-template-columns: 32px minmax(0, 1fr);
+            grid-template-areas: "avatar name" "avatar actions";
             align-items: center;
-            gap: 10px;
+            column-gap: 10px;
+            row-gap: 6px;
             padding: 12px 0;
             border-bottom: 1px solid #666;
+        }
+
+        .contact span {
+            grid-area: name;
+            min-width: 0;
             overflow-wrap: anywhere;
         }
 
-        .contact span { flex: 1; }
+        .contact-actions {
+            grid-area: actions;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
         .contact .block-contact { padding: 6px 8px; font-size: 13px; }
 
         .circle {
@@ -67,6 +90,7 @@
             height: 32px;
             flex-shrink: 0;
             border-radius: 50%;
+            grid-area: avatar;
         }
 
         .chat {
@@ -136,8 +160,9 @@
             }
 
             .contact {
-                flex-wrap: wrap;
-                gap: 6px;
+                grid-template-columns: 22px minmax(0, 1fr);
+                column-gap: 6px;
+                row-gap: 6px;
             }
 
             .circle { width: 22px; height: 22px; }
@@ -159,8 +184,19 @@
             <div id="contacts"></div>
             <form id="addForm">
                 <p>Add a private chat</p>
-                <input id="newName" placeholder="Chat name" aria-label="Chat name" required>
-                <button>Add</button>
+                <input id="newName" placeholder="Username" aria-label="Pingtalk username" required>
+                <button type="submit">Add</button>
+            </form>
+            <button id="showGroupForm" type="button">Add group chat +</button>
+            <form id="createGroupForm" hidden>
+                <p>Create a group chat</p>
+                <input id="groupName" placeholder="Group name" aria-label="Group name" maxlength="60" required>
+                <button type="submit">Create group</button>
+            </form>
+            <form id="groupMemberForm" hidden>
+                <p id="groupMemberTitle">Add people to group</p>
+                <input id="groupMemberUsername" placeholder="Username" aria-label="Username to add" required>
+                <button type="submit">Add person</button>
             </form>
         </aside>
 
@@ -174,5 +210,5 @@
         </section>
     </main>
 <style>[hidden] { display: none !important; }</style>
-    <script src="contacts.js?v=14" defer></script>
+    <script src="contacts.js?v=19" defer></script>
 </body></html>
