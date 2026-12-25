@@ -2,8 +2,9 @@ Pingtalk for Windows
 
 Double-click Pingtalk.exe to start the included server and open the local
 messaging app in a dedicated Microsoft Edge window at http://127.0.0.1:5500/.
-Keep Pingtalk.exe beside server.js and the website files. The server creates
-data/ automatically and stores messages on this computer.
+The EXE contains the server and website files, so you can copy and run just
+the EXE from any folder. It creates its chat data under your Windows AppData
+folder. Use `Pingtalk-local.exe --server-only` to run the server without Edge.
 
 `npm start` runs the server without opening Edge. `npm run open` starts the
 server and opens the app. Do not start either while Pingtalk.exe is running.

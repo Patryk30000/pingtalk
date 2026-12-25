@@ -52,6 +52,47 @@ function savePrivateChats() {
     localStorage.setItem("pingtalk-private-chats", JSON.stringify(names));
 }
 
+function setChatStatus(message) {
+    if (currentContact && currentContact.kind === "user" && currentContact.blocked) {
+        chatStatus.textContent = "You blocked " + currentContact.name + ". Unblock them to send messages.";
+        return;
+    }
+    chatStatus.textContent = message;
+}
+
+function updateMessageAvailability() {
+    const form = document.getElementById("messageForm");
+    const blocked = Boolean(currentContact && currentContact.kind === "user" && currentContact.blocked);
+    form.querySelectorAll("input, button").forEach(function(control) { control.disabled = blocked; });
+}
+
+async function changeContactBlock(contact, button) {
+    if (!(await confirmSession())) return;
+    const shouldBlock = !contact.blocked;
+    button.disabled = true;
+    try {
+        const response = await fetch("/api/blocks", {
+            method: shouldBlock ? "POST" : "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ contactId: contact.id })
+        });
+        const result = await response.json();
+        if (response.status === 401) sessionExpired();
+        if (!response.ok) throw new Error(result.error || "Block setting could not be saved");
+
+        contacts = result.contacts || contacts;
+        if (currentContact && currentContact.id === contact.id) {
+            currentContact = contacts.find(function(item) { return item.id === contact.id; }) || currentContact;
+            updateMessageAvailability();
+            setChatStatus(shouldBlock ? "Contact blocked." : "Contact unblocked.");
+        }
+        showContacts();
+    } catch (error) {
+        chatStatus.textContent = "Could not update block: " + error.message;
+        button.disabled = false;
+    }
+}
+
 function showContacts() {
     contactList.innerHTML = "";
     const searchText = search.value.toLowerCase();
@@ -74,6 +115,14 @@ function showContacts() {
         button.onclick = function() { openChat(contact); };
 
         row.append(circle, label, button);
+        if (contact.kind === "user") {
+            const blockButton = document.createElement("button");
+            blockButton.className = "block-contact";
+            blockButton.textContent = contact.blocked ? "Unblock" : "Block";
+            blockButton.setAttribute("aria-label", (contact.blocked ? "Unblock " : "Block ") + contact.name);
+            blockButton.onclick = function() { changeContactBlock(contact, blockButton); };
+            row.appendChild(blockButton);
+        }
         contactList.appendChild(row);
     });
 }
@@ -187,7 +236,7 @@ async function enableNotifications() {
 async function deleteMessage(messageId) {
     if (!currentContact) return;
     if (!(await confirmSession())) return;
-    chatStatus.textContent = "Deleting...";
+    setChatStatus("Deleting...");
 
     try {
         const response = await fetch("/api/messages", {
@@ -199,9 +248,9 @@ async function deleteMessage(messageId) {
         if (response.status === 401) sessionExpired();
         if (!response.ok) throw new Error(result.error || "Message could not be deleted");
         await loadMessages(false);
-        chatStatus.textContent = "Message deleted";
+        setChatStatus("Message deleted");
     } catch (error) {
-        chatStatus.textContent = "Could not delete: " + error.message;
+        setChatStatus("Could not delete: " + error.message);
     }
 }
 
@@ -232,7 +281,7 @@ function startPolling() {
         if (pollInFlight) return;
         pollInFlight = true;
         loadMessages(!window.EventSource).catch(function(error) {
-            if (currentContact) chatStatus.textContent = "Sync failed: " + error.message;
+            if (currentContact) setChatStatus("Sync failed: " + error.message);
         }).finally(function() { pollInFlight = false; });
     }, 1000);
 }
@@ -248,14 +297,14 @@ function startLiveUpdates() {
         try {
             JSON.parse(event.data);
             loadMessages(true).catch(function() {});
-            chatStatus.textContent = "Live · messages are saved on the server.";
+            setChatStatus("Live · messages are saved on the server.");
         } catch (error) {}
     };
     messageStream.onerror = function() {
         if (!messageStream) return;
         messageStream.close();
         messageStream = null;
-        chatStatus.textContent = "Live connection paused · checking for messages...";
+        setChatStatus("Live connection paused · checking for messages...");
         startPolling();
     };
 }
@@ -296,16 +345,17 @@ function openChat(contact) {
     knownMessageIds = new Set();
     lastMessageSignature = "";
     document.getElementById("messageForm").hidden = false;
+    updateMessageAvailability();
     document.getElementById("chatName").textContent = "Chat with " + contact.name;
-    chatStatus.textContent = "Connecting live chat...";
+    setChatStatus("Connecting live chat...");
     if (window.EventSource) {
         startLiveUpdates();
         startPolling();
     } else {
         loadMessages().then(function() {
-            chatStatus.textContent = "Messages are saved on the server.";
+            setChatStatus("Messages are saved on the server.");
         }).catch(function() {
-            chatStatus.textContent = "Messages could not be loaded. Restart the server and try again.";
+            setChatStatus("Messages could not be loaded. Restart the server and try again.");
         });
         startPolling();
     }
@@ -339,7 +389,7 @@ document.getElementById("messageForm").onsubmit = async function(event) {
 
     const button = event.target.querySelector("button");
     button.disabled = true;
-    chatStatus.textContent = "Sending...";
+    setChatStatus("Sending...");
     try {
         const response = await fetch("/api/messages", {
             method: "POST",
@@ -351,11 +401,11 @@ document.getElementById("messageForm").onsubmit = async function(event) {
         if (!response.ok) throw new Error(result.error || "Message could not be sent");
         input.value = "";
         await loadMessages(false);
-        chatStatus.textContent = "Delivered";
+        setChatStatus("Delivered");
     } catch (error) {
-        chatStatus.textContent = "Could not send: " + error.message;
+        setChatStatus("Could not send: " + error.message);
     } finally {
-        button.disabled = false;
+        updateMessageAvailability();
     }
 };
 

@@ -3,6 +3,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { promisify } = require("util");
+let sea = null;
+try { sea = require("node:sea"); } catch (error) {}
 
 // Render supplies PORT at runtime. Keep the named variables for local setups.
 const port = Number(process.env.PORT || process.env.PINGTALK_PORT || process.env.PINGDROP_PORT) || 5500;
@@ -11,6 +13,7 @@ const siteFolder = __dirname;
 const dataFolder = process.env.PINGTALK_DATA_DIR || process.env.PINGDROP_DATA_DIR || path.join(siteFolder, "data");
 const usersFile = path.join(dataFolder, "users.json");
 const messagesFile = path.join(dataFolder, "messages.json");
+const blocksFile = path.join(dataFolder, "blocks.json");
 const sessionsFile = path.join(dataFolder, "sessions.json");
 const sessions = new Map();
 const authAttempts = new Map();
@@ -27,6 +30,7 @@ function prepareUserFile() {
     fs.mkdirSync(dataFolder, { recursive: true });
     if (!fs.existsSync(usersFile)) fs.writeFileSync(usersFile, "[]");
     if (!fs.existsSync(messagesFile)) fs.writeFileSync(messagesFile, "{}");
+    if (!fs.existsSync(blocksFile)) fs.writeFileSync(blocksFile, "{}");
     if (!fs.existsSync(sessionsFile)) fs.writeFileSync(sessionsFile, "[]");
 }
 
@@ -63,6 +67,24 @@ function readMessages() {
 
 function writeMessages(messages) {
     fs.writeFileSync(messagesFile, JSON.stringify(messages, null, 2), { encoding: "utf8", mode: 0o600 });
+}
+
+function readBlocks() {
+    prepareUserFile();
+    const blocks = JSON.parse(fs.readFileSync(blocksFile, "utf8"));
+    if (!blocks || Array.isArray(blocks) || typeof blocks !== "object") {
+        throw new Error("The block list file is not an object.");
+    }
+    return blocks;
+}
+
+function writeBlocks(blocks) {
+    fs.writeFileSync(blocksFile, JSON.stringify(blocks, null, 2), { encoding: "utf8", mode: 0o600 });
+}
+
+function hasBlocked(blocks, username, contactUsername) {
+    const blockedUsers = blocks[username.toLowerCase()];
+    return Array.isArray(blockedUsers) && blockedUsers.includes(contactUsername.toLowerCase());
 }
 
 function loadSessions() {
@@ -273,10 +295,11 @@ function contactListFor(username) {
         { id: "saved", name: "Saved Messages", kind: "saved" }
     ];
     const usernameKey = username.toLowerCase();
+    const blocks = readBlocks();
 
     readUsers().forEach(function(user) {
         if (user.usernameKey !== usernameKey) {
-            contacts.push({ id: "user:" + user.usernameKey, name: user.username, kind: "user" });
+            contacts.push({ id: "user:" + user.usernameKey, name: user.username, kind: "user", blocked: hasBlocked(blocks, usernameKey, user.usernameKey) });
         }
     });
 
@@ -405,6 +428,44 @@ async function handleApi(request, response, route) {
         catch (error) { return sendJson(request, response, 500, { error: "Contacts are unavailable." }); }
     }
 
+    if (route === "/api/blocks" && (request.method === "POST" || request.method === "DELETE")) {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+            return sendJson(request, response, 415, { error: "JSON form data is required." });
+        }
+
+        let data;
+        try { data = await readBody(request); }
+        catch (error) { return sendJson(request, response, 400, { error: "Please send valid block data." }); }
+
+        const contactId = typeof data.contactId === "string" ? data.contactId : "";
+        try {
+            const contact = findContact(username, contactId);
+            if (!contact || contact.kind !== "user") {
+                return sendJson(request, response, 404, { error: "Only an account contact can be blocked." });
+            }
+
+            const blocks = readBlocks();
+            const usernameKey = username.toLowerCase();
+            const blockedUsers = Array.isArray(blocks[usernameKey]) ? blocks[usernameKey] : [];
+            const isBlocking = request.method === "POST";
+            const alreadyBlocked = blockedUsers.includes(contact.usernameKey);
+            if (isBlocking && !alreadyBlocked) blockedUsers.push(contact.usernameKey);
+            if (!isBlocking && alreadyBlocked) blockedUsers.splice(blockedUsers.indexOf(contact.usernameKey), 1);
+            blocks[usernameKey] = blockedUsers;
+            writeBlocks(blocks);
+
+            return sendJson(request, response, 200, {
+                blocked: isBlocking,
+                contacts: contactListFor(username)
+            });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "The block setting could not be saved." });
+        }
+    }
+
     if (route === "/api/messages" && request.method === "GET") {
         const username = currentUser(request);
         if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
@@ -480,6 +541,14 @@ async function handleApi(request, response, route) {
         try {
             const contact = findContact(username, contactId);
             if (!contact) return sendJson(request, response, 404, { error: "Contact not found." });
+
+            if (contact.kind === "user") {
+                const blocks = readBlocks();
+                const usernameKey = username.toLowerCase();
+                if (hasBlocked(blocks, usernameKey, contact.usernameKey) || hasBlocked(blocks, contact.usernameKey, usernameKey)) {
+                    return sendJson(request, response, 403, { error: "You cannot message this contact right now." });
+                }
+            }
 
             const allMessages = readMessages();
             const key = conversationKey(username, contact);
@@ -617,8 +686,12 @@ async function handleApi(request, response, route) {
 }
 
 function serveFile(request, response, fileName) {
-    const filePath = path.join(siteFolder, fileName);
-    if (!fs.existsSync(filePath)) {
+    let fileContents;
+    try {
+        fileContents = sea && sea.isSea()
+            ? Buffer.from(sea.getAsset(fileName))
+            : fs.readFileSync(path.join(siteFolder, fileName));
+    } catch (error) {
         response.writeHead(404, securityHeaders(request));
         return response.end("Not found");
     }
@@ -634,7 +707,7 @@ function serveFile(request, response, fileName) {
         "Cache-Control": fileName === "background.png" ? "public, max-age=86400, immutable" : fileName.endsWith(".js") ? "public, max-age=3600" : "no-store"
     });
     response.writeHead(200, headers);
-    response.end(fs.readFileSync(filePath));
+    response.end(fileContents);
 }
 
 const staticFiles = {
