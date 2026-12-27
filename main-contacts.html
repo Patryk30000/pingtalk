@@ -33,7 +33,6 @@
         h1, h2 { margin: 0 0 16px; }
         a { color: white; }
         .sidebar-logo { display: block; width: 220px; max-width: 100%; height: auto; margin-bottom: 20px; }
-        .source-link { display: inline-block; margin: 12px 0; color: white; font-size: 13px; }
 
         input, button {
             padding: 10px;
@@ -257,6 +256,16 @@
             font-size: 12px;
         }
 
+        .attachment-link { display: inline-block; margin-top: 8px; color: inherit; }
+        .message-image {
+            display: block;
+            max-width: min(360px, 100%);
+            max-height: 320px;
+            margin-top: 8px;
+            border-radius: 8px;
+            object-fit: contain;
+        }
+
         .edited-message { color: #ccc; font-size: 11px; }
 
         .edit-message-form {
@@ -319,7 +328,6 @@
             <img class="sidebar-logo" src="pingtalk-logo.png" alt="Pingtalk">
             <p>Signed in as <strong id="userName">...</strong></p>
             <button id="logout" type="button">Sign out</button>
-            <a class="source-link" href="/download.html">Download source files</a>
             <button id="notificationButton" type="button">Enable notifications</button>
             <p id="notificationStatus" aria-live="polite"></p>
             <h2>Contacts</h2>
@@ -356,8 +364,10 @@
             </header>
             <div id="messages" aria-live="polite"></div>
             <form id="messageForm" hidden>
+                <button id="attachButton" type="button" title="Share an image or file (10 MB max)">Attach</button>
+                <input id="attachmentInput" type="file" hidden aria-label="Choose an image or file">
                 <input id="message" placeholder="Write a message" aria-label="Message" required>
-                <button>Send</button>
+                <button id="sendMessageButton" type="submit">Send</button>
             </form>
             <section id="callPanel" class="call-panel" role="dialog" aria-modal="true" aria-labelledby="callTitle" hidden>
                 <h2 id="callTitle">Pingtalk call</h2>
@@ -388,5 +398,5 @@
         </aside>
     </main>
 <style>[hidden] { display: none !important; }</style>
-    <script src="contacts.js?v=23" defer></script>
+    <script src="contacts.js?v=24" defer></script>
 </body></html>

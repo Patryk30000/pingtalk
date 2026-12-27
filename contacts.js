@@ -99,6 +99,7 @@ function setChatStatus(message) {
 function updateMessageAvailability() {
     const form = document.getElementById("messageForm");
     const blocked = Boolean(currentContact && currentContact.kind === "user" && currentContact.blocked);
+    document.getElementById("attachButton").hidden = !currentContact || currentContact.kind === "bot";
     form.querySelectorAll("input, button").forEach(function(control) { control.disabled = blocked; });
     updateCallButtons();
 }
@@ -266,7 +267,28 @@ function showMessages(list, notifyIncoming) {
         if (message.from !== "me") {
             senderName = currentContact.kind === "group" ? (message.fromName || "Group member") : currentContact.name;
         }
-        bubble.textContent = senderName + ": " + message.text;
+        bubble.textContent = senderName + ": " + (message.text || "");
+        if (message.attachment && /^[a-f0-9]{32}$/i.test(message.attachment.id || "")) {
+            const attachment = message.attachment;
+            const attachmentLink = document.createElement("a");
+            attachmentLink.className = "attachment-link";
+            attachmentLink.href = "/api/attachments/" + encodeURIComponent(attachment.id);
+            attachmentLink.download = attachment.name || "download";
+            attachmentLink.textContent = "📎 " + (attachment.name || "Download file") + " (" + formatAttachmentSize(attachment.size) + ")";
+            bubble.appendChild(document.createElement("br"));
+            bubble.appendChild(attachmentLink);
+
+            if (["image/png", "image/jpeg", "image/gif", "image/webp"].includes(attachment.mimeType)) {
+                const preview = document.createElement("img");
+                preview.className = "message-image";
+                preview.src = attachmentLink.href;
+                preview.alt = attachment.name || "Shared image";
+                preview.loading = "lazy";
+                preview.decoding = "async";
+                bubble.appendChild(document.createElement("br"));
+                bubble.appendChild(preview);
+            }
+        }
         line.appendChild(bubble);
 
         if (message.editedAt) {
@@ -301,6 +323,13 @@ function showMessages(list, notifyIncoming) {
     messages.scrollTop = messages.scrollHeight;
 }
 
+function formatAttachmentSize(size) {
+    const bytes = Number(size) || 0;
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
 async function loadMessages(notifyIncoming) {
     if (!currentContact) return;
     const contactId = currentContact.id;
@@ -331,7 +360,8 @@ function playNotificationSound() {
 
 function notifyIncomingMessage(message, contactName) {
     const sender = contactName || (currentContact && currentContact.name) || "Pingtalk";
-    notificationStatus.textContent = "New message from " + sender + ": " + message.text;
+    const preview = message.attachment ? "📎 " + (message.attachment.name || "Shared a file") : message.text;
+    notificationStatus.textContent = "New message from " + sender + ": " + preview;
     if (notificationTimer) clearTimeout(notificationTimer);
     notificationTimer = setTimeout(function() {
         notificationStatus.textContent = "";
@@ -340,7 +370,7 @@ function notifyIncomingMessage(message, contactName) {
     if ("Notification" in window && Notification.permission === "granted") {
         try {
             new Notification(sender + " sent a message", {
-                body: message.text,
+                body: preview,
                 tag: "pingtalk-message-" + message.id
             });
         } catch (error) {}
@@ -1149,6 +1179,54 @@ document.getElementById("addForm").onsubmit = async function(event) {
     }
 };
 
+document.getElementById("attachButton").onclick = function() {
+    document.getElementById("attachmentInput").click();
+};
+
+document.getElementById("attachmentInput").onchange = async function(event) {
+    const input = event.target;
+    const file = input.files && input.files[0];
+    const contact = currentContact;
+    if (!file || !contact) return;
+    if (file.size > 10 * 1024 * 1024) {
+        input.value = "";
+        setChatStatus("Files must be 10 MB or smaller.");
+        return;
+    }
+    if (!(await confirmSession())) {
+        input.value = "";
+        return;
+    }
+
+    const button = document.getElementById("attachButton");
+    button.disabled = true;
+    setChatStatus("Uploading " + file.name + "...");
+    try {
+        const response = await fetch("/api/messages/attachment", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/octet-stream",
+                "X-Pingtalk-Contact": encodeURIComponent(contact.id),
+                "X-Pingtalk-Filename": encodeURIComponent(file.name)
+            },
+            body: file
+        });
+        const result = await response.json().catch(function() { return {}; });
+        if (response.status === 401) sessionExpired();
+        if (!response.ok) throw new Error(result.error || "File could not be uploaded");
+        input.value = "";
+        if (currentContact && currentContact.id === contact.id) {
+            showMessages(result.messages || [], false);
+            setChatStatus("File sent.");
+        }
+    } catch (error) {
+        setChatStatus("Could not send file: " + error.message);
+    } finally {
+        input.value = "";
+        updateMessageAvailability();
+    }
+};
+
 document.getElementById("messageForm").onsubmit = async function(event) {
     event.preventDefault();
     if (!currentContact) return;
@@ -1158,7 +1236,7 @@ document.getElementById("messageForm").onsubmit = async function(event) {
     const text = input.value.trim();
     if (!text || text.length > 2000) return;
 
-    const button = event.target.querySelector("button");
+    const button = document.getElementById("sendMessageButton");
     button.disabled = true;
     setChatStatus("Sending...");
     try {

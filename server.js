@@ -80,10 +80,13 @@ function writeMessages(messages) {
 function deleteAttachmentFile(attachmentId) {
     if (!/^[a-f0-9]{32}$/i.test(attachmentId || "")) return;
     try { fs.unlinkSync(path.join(uploadsFolder, attachmentId)); }
-    catch (error) { if (error.code !== "ENOENT") throw error; }
+    catch (error) {
+        if (error.code !== "ENOENT") console.warn("Could not remove an attachment:", error.message);
+    }
 }
 
 function deleteConversationAttachments(conversation) {
+    if (!Array.isArray(conversation)) return;
     conversation.forEach(function(message) {
         if (message.attachment) deleteAttachmentFile(message.attachment.id);
     });
@@ -621,6 +624,23 @@ function publicUser(username) {
     return { username: username };
 }
 
+function attachmentForUser(username, attachmentId) {
+    const allMessages = readMessages();
+    const keys = Object.keys(allMessages);
+    for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index];
+        const contact = contactForConversation(username, key);
+        if (!contact || !findContact(username, contact.id)) continue;
+        const conversation = allMessages[key];
+        if (!Array.isArray(conversation)) continue;
+        const message = conversation.find(function(item) {
+            return item.attachment && item.attachment.id === attachmentId;
+        });
+        if (message) return message.attachment;
+    }
+    return null;
+}
+
 async function handleApi(request, response, route) {
     if (route === "/api/health" && request.method === "GET") {
         return sendJson(request, response, 200, { ok: true, service: "Pingtalk", apiVersion: 1 });
@@ -787,8 +807,10 @@ async function handleApi(request, response, route) {
             if (isOwner) {
                 delete groups[groupId];
                 const allMessages = readMessages();
+                const conversation = allMessages["group:" + groupId] || [];
                 delete allMessages["group:" + groupId];
                 writeMessages(allMessages);
+                deleteConversationAttachments(conversation);
             } else {
                 group.members = group.members.filter(function(member) { return member !== usernameKey; });
                 groups[groupId] = group;
@@ -1034,6 +1056,122 @@ async function handleApi(request, response, route) {
         return sendJson(request, response, 400, { error: "Call signal type is invalid." });
     }
 
+    const attachmentRoute = route.match(/^\/api\/attachments\/([a-f0-9]{32})$/i);
+    if (attachmentRoute && request.method === "GET") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+
+        try {
+            const attachmentId = attachmentRoute[1].toLowerCase();
+            const attachment = attachmentForUser(username, attachmentId);
+            if (!attachment) return sendJson(request, response, 404, { error: "Attachment not found." });
+
+            const filePath = path.join(uploadsFolder, attachmentId);
+            const fileInfo = fs.statSync(filePath);
+            if (!fileInfo.isFile()) return sendJson(request, response, 404, { error: "Attachment not found." });
+
+            const isImage = ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(attachment.mimeType);
+            const safeName = String(attachment.name || "download").replace(/[^\x20-\x7e]|["\\;]/g, "_") || "download";
+            const encodedName = encodeURIComponent(attachment.name || "download").replace(/['()*]/g, function(character) {
+                return "%" + character.charCodeAt(0).toString(16).toUpperCase();
+            });
+            const headers = Object.assign(securityHeaders(request), {
+                "Content-Type": isImage ? attachment.mimeType : "application/octet-stream",
+                "Content-Disposition": (isImage ? "inline" : "attachment") + "; filename=\"" + safeName + "\"; filename*=UTF-8''" + encodedName,
+                "Content-Length": fileInfo.size,
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-store"
+            });
+            response.writeHead(200, headers);
+            const fileStream = fs.createReadStream(filePath);
+            fileStream.on("error", function(error) { response.destroy(error); });
+            fileStream.pipe(response);
+            return;
+        } catch (error) {
+            return sendJson(request, response, 404, { error: "Attachment not found." });
+        }
+    }
+
+    if (route === "/api/messages/attachment" && request.method === "POST") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if ((request.headers["content-type"] || "").toLowerCase().split(";")[0] !== "application/octet-stream") {
+            request.resume();
+            return sendJson(request, response, 415, { error: "Send the file as binary data." });
+        }
+
+        let contactId;
+        let fileName;
+        try {
+            contactId = decodeURIComponent(request.headers["x-pingtalk-contact"] || "");
+            fileName = decodeURIComponent(request.headers["x-pingtalk-filename"] || "");
+        } catch (error) {
+            request.resume();
+            return sendJson(request, response, 400, { error: "The attachment name or chat is invalid." });
+        }
+        fileName = fileName.replace(/\\/g, "/").split("/").pop().replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 120);
+        if (!fileName) fileName = "download";
+
+        let contact;
+        try {
+            contact = findContact(username, contactId);
+            if (!contact || !["user", "group", "saved", "note"].includes(contact.kind)) {
+                request.resume();
+                return sendJson(request, response, 404, { error: "This chat cannot receive files." });
+            }
+            if (contact.kind === "user") {
+                const blocks = readBlocks();
+                const usernameKey = username.toLowerCase();
+                if (hasBlocked(blocks, usernameKey, contact.usernameKey) || hasBlocked(blocks, contact.usernameKey, usernameKey)) {
+                    request.resume();
+                    return sendJson(request, response, 403, { error: "You cannot send files to this contact right now." });
+                }
+            }
+        } catch (error) {
+            request.resume();
+            return sendJson(request, response, 500, { error: "The attachment could not be saved." });
+        }
+
+        let fileContents;
+        try { fileContents = await readUploadBody(request, 10 * 1024 * 1024); }
+        catch (error) { return sendJson(request, response, error.status || 400, { error: error.message || "The file could not be uploaded." }); }
+        if (!fileContents.length) return sendJson(request, response, 400, { error: "The selected file is empty." });
+
+        let attachmentId = "";
+        let messageSaved = false;
+        try {
+            attachmentId = crypto.randomBytes(16).toString("hex");
+            const attachment = {
+                id: attachmentId,
+                name: fileName,
+                mimeType: imageTypeFor(fileContents),
+                size: fileContents.length
+            };
+            const filePath = path.join(uploadsFolder, attachmentId);
+            fs.writeFileSync(filePath, fileContents, { mode: 0o600, flag: "wx" });
+
+            const allMessages = readMessages();
+            const key = conversationKey(username, contact);
+            if (!Array.isArray(allMessages[key])) allMessages[key] = [];
+            allMessages[key].push({
+                id: crypto.randomBytes(16).toString("hex"),
+                from: username.toLowerCase(),
+                fromName: username,
+                text: "Shared a file",
+                attachment: attachment,
+                createdAt: new Date().toISOString()
+            });
+            writeMessages(allMessages);
+            messageSaved = true;
+            notifyMessageStreams(key, allMessages[key]);
+            return sendJson(request, response, 200, { messages: messagesForClient(allMessages[key], username) });
+        } catch (error) {
+            if (attachmentId && !messageSaved) deleteAttachmentFile(attachmentId);
+            return sendJson(request, response, 500, { error: "The attachment could not be saved." });
+        }
+    }
+
     if (route === "/api/messages/stream" && request.method === "GET") {
         const username = currentUser(request);
         if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
@@ -1149,9 +1287,10 @@ async function handleApi(request, response, route) {
             });
             if (messageIndex === -1) return sendJson(request, response, 404, { error: "You can only delete your own messages." });
 
-            conversation.splice(messageIndex, 1);
+            const removedMessage = conversation.splice(messageIndex, 1)[0];
             allMessages[key] = conversation;
             writeMessages(allMessages);
+            if (removedMessage.attachment) deleteAttachmentFile(removedMessage.attachment.id);
             notifyMessageStreams(key, conversation);
             return sendJson(request, response, 200, { messages: messagesForClient(conversation, username) });
         } catch (error) {
@@ -1331,7 +1470,6 @@ function serveFile(request, response, fileName) {
 const staticFiles = {
     "/": "index.html",
     "/index.html": "index.html",
-    "/download.html": "download.html",
     "/pingtalk-full-project.zip": "pingtalk-full-project.zip",
     "/main-contacts.html": "main-contacts.html",
     "/auth.js": "auth.js",

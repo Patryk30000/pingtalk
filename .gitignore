@@ -1,3 +1,4 @@
 data/users.json
 data/messages.json
 data/sessions.json
+.env

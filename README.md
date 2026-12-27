@@ -26,3 +26,20 @@ for microphone and camera access when you start or answer a call. Some
 restrictive networks need a TURN relay, which this project does not include.
 Incoming and outgoing call sounds are stored as WAV files and play while a
 call is ringing.
+
+## Sharing files
+
+Private chats, group chats, and Saved Messages can share images and files up
+to 10 MB each. The server stores uploads in `data/uploads/`. On Render, set
+`PINGTALK_DATA_DIR` to a persistent disk path so uploaded files survive a
+restart or deployment.
+
+## Discord archive sender
+
+The optional `discord-send.js` script posts `pingtalk-full-project.zip` as one
+ZIP attachment to a Discord webhook or bot channel. Copy `.env.example` to `.env`
+and set `DISCORD_WEBHOOK_URL`, or set both `DISCORD_BOT_TOKEN` and
+`DISCORD_CHANNEL_ID`. Keep `.env` private. Install the package dependencies,
+then run `npm run discord:send` when you want to send the archive. The sender
+checks that the ZIP is under 19 MiB before posting. It does not run with the
+Pingtalk server.

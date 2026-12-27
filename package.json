@@ -5,6 +5,10 @@
   "description": "A small Pingtalk messaging site with username and PIN authentication",
   "scripts": {
     "start": "node server.js",
-    "open": "node open-pingtalk.js"
+    "open": "node open-pingtalk.js",
+    "discord:send": "node discord-send.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.29.0"
   }
 }

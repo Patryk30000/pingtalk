@@ -19,3 +19,15 @@ support display capture. Use HTTPS on a hosted server or localhost locally,
 and allow microphone/camera access. Calls use WebRTC and a public STUN server;
 networks that block direct connections may need a TURN relay, which is not
 included. The incoming.wav and outgoing.wav files play during ringing.
+
+Chats also support sharing images and other files up to 10 MB. Attachments are
+stored in the data/uploads folder beside the chat data. On Render, set
+PINGTALK_DATA_DIR to a persistent disk path so uploads remain available after
+restarts and deployments.
+
+Optional Discord archive sender: copy .env.example to .env and enter either a
+Discord webhook URL, or a bot token plus channel ID. Keep .env private. Install
+the package dependencies once, then run npm run discord:send to post the full
+project ZIP as one ZIP attachment. It stops with a clear size message if the
+ZIP grows above 19 MiB. The regular Pingtalk server does not send anything to
+Discord.
