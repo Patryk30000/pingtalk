@@ -1,1 +1,18 @@
-{}
+{
+  "dm:patryk_coder:patryk_coder2": [
+    {
+      "id": "c75cc21f1ff3dcc147986532e73354cf",
+      "from": "patryk_coder",
+      "fromName": "patryk_coder",
+      "text": "Hejo",
+      "createdAt": "2026-12-27T10:19:50.298Z"
+    },
+    {
+      "id": "332ea71c68a946940434c1ca1d1a5181",
+      "from": "patryk_coder",
+      "fromName": "patryk_coder",
+      "text": "hejo",
+      "createdAt": "2026-12-27T12:53:56.595Z"
+    }
+  ]
+}
