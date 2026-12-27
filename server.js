@@ -1388,7 +1388,10 @@ async function handleApi(request, response, route) {
 
     let users;
     try { users = readUsers(); }
-    catch (error) { return sendJson(request, response, 500, { error: "Account storage is unavailable." }); }
+    catch (error) {
+        console.error("Account storage read failed:", error && error.stack ? error.stack : error);
+        return sendJson(request, response, 500, { error: "Account storage is unavailable." });
+    }
 
     const user = users.find(function(item) { return item.usernameKey === usernameKey; });
 
