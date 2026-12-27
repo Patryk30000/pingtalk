@@ -33,6 +33,7 @@
         h1, h2 { margin: 0 0 16px; }
         a { color: white; }
         .sidebar-logo { display: block; width: 220px; max-width: 100%; height: auto; margin-bottom: 20px; }
+        .source-link { display: inline-block; margin: 12px 0; color: white; font-size: 13px; }
 
         input, button {
             padding: 10px;
@@ -109,6 +110,109 @@
         .chat header h2 { margin: 0; }
         #chatStatus { margin: 6px 0 0; color: #ddd; font-size: 13px; }
 
+        .chat-heading {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .call-actions, .call-controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .call-actions button, .call-controls button { width: auto; }
+
+        .call-panel {
+            position: fixed;
+            z-index: 20;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: min(440px, calc(100vw - 28px));
+            max-height: calc(100vh - 28px);
+            overflow-y: auto;
+            padding: 18px;
+            color: white;
+            background: #202020;
+            border: 1px solid #777;
+            border-radius: 14px;
+            box-shadow: 0 18px 70px rgba(0, 0, 0, 0.75);
+        }
+
+        .call-panel.video-mode { width: min(760px, calc(100vw - 28px)); }
+        .call-panel h2 { margin: 0 0 5px; }
+        #callPanelStatus { margin: 0 0 14px; color: #ddd; }
+
+        .call-videos {
+            position: relative;
+            min-height: 180px;
+            margin: 10px 0 14px;
+            overflow: hidden;
+            background: #111;
+            border-radius: 10px;
+        }
+
+        #remoteVideo { display: block; width: 100%; max-height: 55vh; object-fit: cover; }
+        #localVideo {
+            position: absolute;
+            right: 12px;
+            bottom: 12px;
+            width: min(28%, 180px);
+            max-height: 30%;
+            object-fit: cover;
+            background: #333;
+            border: 1px solid #aaa;
+            border-radius: 8px;
+        }
+
+        #remoteAudio { display: none; }
+        .call-controls button { padding: 9px 12px; }
+        .call-danger { background: #b63232; color: white; border: 1px solid #d87a7a; }
+
+        .group-sidebar {
+            width: 240px;
+            flex: 0 0 240px;
+            padding: 18px;
+            overflow-y: auto;
+            background: rgba(28, 28, 28, 0.96);
+            border-left: 1px solid #666;
+        }
+
+        .group-sidebar-heading {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .group-sidebar-heading h2 {
+            min-width: 0;
+            margin: 0;
+            overflow-wrap: anywhere;
+        }
+
+        .group-sidebar-heading button {
+            flex-shrink: 0;
+            padding: 6px 8px;
+            font-size: 13px;
+        }
+
+        .group-member {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 12px 0;
+            border-bottom: 1px solid #666;
+            overflow-wrap: anywhere;
+        }
+
+        .group-member small { color: #ccc; }
+
         #messages {
             flex: 1;
             overflow-y: auto;
@@ -119,6 +223,7 @@
         .message-line {
             display: flex;
             align-items: center;
+            flex-wrap: wrap;
             gap: 8px;
             width: 100%;
         }
@@ -139,11 +244,38 @@
             color: #111;
         }
 
-        .delete-message {
+        .message-actions {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .message-actions button {
             width: auto;
             margin: 0;
             padding: 5px 8px;
             font-size: 12px;
+        }
+
+        .edited-message { color: #ccc; font-size: 11px; }
+
+        .edit-message-form {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            width: min(520px, 100%);
+            padding: 10px;
+            background: rgba(25, 25, 25, 0.9);
+            border: 1px solid #666;
+            border-radius: 12px;
+        }
+
+        .edit-message-form textarea {
+            width: 100%;
+            min-width: 0;
+            resize: vertical;
+            padding: 8px;
+            font: inherit;
         }
 
         #messageForm {
@@ -168,6 +300,16 @@
             .circle { width: 22px; height: 22px; }
             .contact button { padding: 6px; font-size: 13px; }
             .chat header, #messageForm, #messages { padding: 10px; }
+            .group-sidebar {
+                position: fixed;
+                z-index: 5;
+                top: 0;
+                right: 0;
+                bottom: 0;
+                width: min(78vw, 280px);
+                padding: 14px;
+                box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+            }
         }
     </style>
 </head>
@@ -177,6 +319,7 @@
             <img class="sidebar-logo" src="pingtalk-logo.png" alt="Pingtalk">
             <p>Signed in as <strong id="userName">...</strong></p>
             <button id="logout" type="button">Sign out</button>
+            <a class="source-link" href="/download.html">Download source files</a>
             <button id="notificationButton" type="button">Enable notifications</button>
             <p id="notificationStatus" aria-live="polite"></p>
             <h2>Contacts</h2>
@@ -201,14 +344,49 @@
         </aside>
 
         <section class="chat" id="chat">
-            <header><h2 id="chatName">Select a contact</h2><p id="chatStatus" aria-live="polite"></p></header>
+            <header>
+                <div class="chat-heading">
+                    <h2 id="chatName">Select a contact</h2>
+                    <div class="call-actions">
+                        <button id="audioCallButton" type="button" hidden>Voice call</button>
+                        <button id="videoCallButton" type="button" hidden>Video call</button>
+                    </div>
+                </div>
+                <p id="chatStatus" aria-live="polite"></p>
+            </header>
             <div id="messages" aria-live="polite"></div>
             <form id="messageForm" hidden>
                 <input id="message" placeholder="Write a message" aria-label="Message" required>
                 <button>Send</button>
             </form>
+            <section id="callPanel" class="call-panel" role="dialog" aria-modal="true" aria-labelledby="callTitle" hidden>
+                <h2 id="callTitle">Pingtalk call</h2>
+                <p id="callPanelStatus" aria-live="polite"></p>
+                <div id="callVideos" class="call-videos" hidden>
+                    <video id="remoteVideo" autoplay playsinline></video>
+                    <video id="localVideo" autoplay playsinline muted></video>
+                </div>
+                <audio id="remoteAudio" autoplay></audio>
+                <div id="incomingCallButtons" class="call-controls" hidden>
+                    <button id="acceptCallButton" type="button">Accept</button>
+                    <button id="declineCallButton" class="call-danger" type="button">Decline</button>
+                </div>
+                <div id="activeCallButtons" class="call-controls" hidden>
+                    <button id="muteCallButton" type="button">Mute mic</button>
+                    <button id="cameraCallButton" type="button" hidden>Turn camera off</button>
+                    <button id="screenShareButton" type="button" hidden>Share screen</button>
+                    <button id="hangupCallButton" class="call-danger" type="button">Hang up</button>
+                </div>
+            </section>
         </section>
+        <aside class="group-sidebar" id="groupSidebar" hidden>
+            <div class="group-sidebar-heading">
+                <h2 id="groupSidebarTitle">People in this group</h2>
+                <button id="closeGroupSidebar" type="button">Close</button>
+            </div>
+            <div id="groupMembers"></div>
+        </aside>
     </main>
 <style>[hidden] { display: none !important; }</style>
-    <script src="contacts.js?v=19" defer></script>
+    <script src="contacts.js?v=23" defer></script>
 </body></html>

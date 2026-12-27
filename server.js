@@ -11,6 +11,7 @@ const port = Number(process.env.PORT || process.env.PINGTALK_PORT || process.env
 const host = process.env.HOST || (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
 const siteFolder = __dirname;
 const dataFolder = process.env.PINGTALK_DATA_DIR || process.env.PINGDROP_DATA_DIR || path.join(siteFolder, "data");
+const uploadsFolder = path.join(dataFolder, "uploads");
 const usersFile = path.join(dataFolder, "users.json");
 const messagesFile = path.join(dataFolder, "messages.json");
 const blocksFile = path.join(dataFolder, "blocks.json");
@@ -20,6 +21,8 @@ const sessionsFile = path.join(dataFolder, "sessions.json");
 const sessions = new Map();
 const authAttempts = new Map();
 const messageStreams = new Set();
+const callStreams = new Set();
+const activeCalls = new Map();
 const scrypt = promisify(crypto.scrypt);
 const sessionLength = 12 * 60 * 60 * 1000;
 const idleSessionLength = 60 * 60 * 1000;
@@ -30,6 +33,7 @@ const legacyScryptOptions = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 
 function prepareUserFile() {
     fs.mkdirSync(dataFolder, { recursive: true });
+    fs.mkdirSync(uploadsFolder, { recursive: true });
     if (!fs.existsSync(usersFile)) fs.writeFileSync(usersFile, "[]");
     if (!fs.existsSync(messagesFile)) fs.writeFileSync(messagesFile, "{}");
     if (!fs.existsSync(blocksFile)) fs.writeFileSync(blocksFile, "{}");
@@ -71,6 +75,26 @@ function readMessages() {
 
 function writeMessages(messages) {
     fs.writeFileSync(messagesFile, JSON.stringify(messages, null, 2), { encoding: "utf8", mode: 0o600 });
+}
+
+function deleteAttachmentFile(attachmentId) {
+    if (!/^[a-f0-9]{32}$/i.test(attachmentId || "")) return;
+    try { fs.unlinkSync(path.join(uploadsFolder, attachmentId)); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+
+function deleteConversationAttachments(conversation) {
+    conversation.forEach(function(message) {
+        if (message.attachment) deleteAttachmentFile(message.attachment.id);
+    });
+}
+
+function imageTypeFor(buffer) {
+    if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
+    if (buffer.length >= 3 && buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) return "image/jpeg";
+    if (buffer.length >= 6 && (buffer.toString("ascii", 0, 6) === "GIF87a" || buffer.toString("ascii", 0, 6) === "GIF89a")) return "image/gif";
+    if (buffer.length >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+    return "application/octet-stream";
 }
 
 function readBlocks() {
@@ -220,7 +244,7 @@ function securityHeaders(request) {
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Referrer-Policy": "no-referrer",
-        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+        "Permissions-Policy": "camera=(self), microphone=(self), geolocation=()",
         "Cross-Origin-Opener-Policy": "same-origin",
         "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     };
@@ -277,6 +301,37 @@ function readBody(request) {
     });
 }
 
+function readUploadBody(request, maximumSize) {
+    return new Promise(function(resolve, reject) {
+        const chunks = [];
+        let totalSize = 0;
+        let tooLarge = false;
+
+        request.on("data", function(chunk) {
+            if (tooLarge) return;
+            totalSize += chunk.length;
+            if (totalSize > maximumSize) {
+                tooLarge = true;
+                chunks.length = 0;
+                const error = new Error("Files must be 10 MB or smaller.");
+                error.status = 413;
+                reject(error);
+                request.resume();
+                return;
+            }
+            chunks.push(chunk);
+        });
+
+        request.on("end", function() {
+            if (!tooLarge) resolve(Buffer.concat(chunks, totalSize));
+        });
+
+        request.on("error", function(error) {
+            if (!tooLarge) reject(error);
+        });
+    });
+}
+
 function clientKey(request) {
     const forwarded = request.headers["x-forwarded-for"];
     return (forwarded ? forwarded.split(",")[0] : request.socket.remoteAddress || "unknown").trim();
@@ -319,6 +374,24 @@ function isSameOrigin(request) {
     }
 }
 
+function groupContactFor(username, groupId, group, usersByKey) {
+    const usernameKey = username.toLowerCase();
+    const members = group.members.map(function(memberKey) {
+        return {
+            username: usersByKey.get(memberKey) || memberKey,
+            isOwner: group.owner === memberKey
+        };
+    });
+    return {
+        id: "group:" + groupId,
+        name: group.name,
+        kind: "group",
+        canManage: group.owner === usernameKey,
+        members: members,
+        memberCount: members.length
+    };
+}
+
 function contactListFor(username) {
     const contacts = [
         { id: "bot", name: "Pingtalk Bot", kind: "bot" },
@@ -329,7 +402,9 @@ function contactListFor(username) {
     const contactLists = readContactLists();
     const savedKeys = Array.isArray(contactLists[usernameKey]) ? contactLists[usernameKey] : [];
 
-    readUsers().forEach(function(user) {
+    const users = readUsers();
+    const usersByKey = new Map(users.map(function(user) { return [user.usernameKey, user.username]; }));
+    users.forEach(function(user) {
         if (user.usernameKey !== usernameKey && savedKeys.includes(user.usernameKey)) {
             contacts.push({ id: "user:" + user.usernameKey, name: user.username, kind: "user", blocked: hasBlocked(blocks, usernameKey, user.usernameKey) });
         }
@@ -339,13 +414,7 @@ function contactListFor(username) {
     Object.keys(groups).forEach(function(groupId) {
         const group = groups[groupId];
         if (!group || !Array.isArray(group.members) || !group.members.includes(usernameKey)) return;
-        contacts.push({
-            id: "group:" + groupId,
-            name: group.name,
-            kind: "group",
-            canManage: group.owner === usernameKey,
-            memberCount: group.members.length
-        });
+        contacts.push(groupContactFor(username, groupId, group, usersByKey));
     });
 
     return contacts;
@@ -360,13 +429,8 @@ function findContact(username, contactId) {
         const group = readGroups()[groupId];
         const usernameKey = username.toLowerCase();
         if (!group || !Array.isArray(group.members) || !group.members.includes(usernameKey)) return null;
-        return {
-            id: "group:" + groupId,
-            name: group.name,
-            kind: "group",
-            canManage: group.owner === usernameKey,
-            memberCount: group.members.length
-        };
+        const usersByKey = new Map(readUsers().map(function(user) { return [user.usernameKey, user.username]; }));
+        return groupContactFor(username, groupId, group, usersByKey);
     }
     if (/^note:[a-zA-Z0-9 ._-]{1,80}$/.test(contactId)) {
         return { id: contactId, name: contactId.slice(5), kind: "note" };
@@ -399,7 +463,20 @@ function messagesForClient(messages, username) {
         let from = "them";
         if (message.from === usernameKey) from = "me";
         if (message.from === "bot") from = "bot";
-        return { id: message.id, from: from, fromName: message.fromName || "", text: message.text, createdAt: message.createdAt };
+        return {
+            id: message.id,
+            from: from,
+            fromName: message.fromName || "",
+            text: message.text,
+            createdAt: message.createdAt,
+            editedAt: message.editedAt || null,
+            attachment: message.attachment ? {
+                id: message.attachment.id,
+                name: message.attachment.name,
+                mimeType: message.attachment.mimeType,
+                size: message.attachment.size
+            } : null
+        };
     });
 }
 
@@ -423,13 +500,8 @@ function contactForConversation(username, key) {
         const groupId = key.slice(6);
         const group = readGroups()[groupId];
         if (!group || !Array.isArray(group.members) || !group.members.includes(usernameKey)) return null;
-        return {
-            id: "group:" + groupId,
-            name: group.name,
-            kind: "group",
-            canManage: group.owner === usernameKey,
-            memberCount: group.members.length
-        };
+        const usersByKey = new Map(readUsers().map(function(user) { return [user.usernameKey, user.username]; }));
+        return groupContactFor(username, groupId, group, usersByKey);
     }
     const dmPrefix = "dm:";
     if (key.startsWith(dmPrefix)) {
@@ -470,6 +542,79 @@ function notifyMessageStreams(key, conversation) {
             sendStreamUpdate(stream, conversation, stream.contact);
         }
     });
+}
+
+function notifyGroupRemoval(groupId, affectedMembers, action) {
+    const contactId = "group:" + groupId;
+    const data = "data: " + JSON.stringify({ deletedGroupId: groupId, action: action }) + "\n\n";
+    messageStreams.forEach(function(stream) {
+        if (!affectedMembers.includes(stream.username.toLowerCase())) return;
+        if (!stream.global && stream.key !== contactId) return;
+        try { stream.response.write(data); }
+        catch (error) { messageStreams.delete(stream); }
+    });
+}
+
+function notifyGroupUpdated(groupId, members) {
+    const data = "data: " + JSON.stringify({ updatedGroupId: groupId }) + "\n\n";
+    messageStreams.forEach(function(stream) {
+        if (!stream.global || !members.includes(stream.username.toLowerCase())) return;
+        try { stream.response.write(data); }
+        catch (error) { messageStreams.delete(stream); }
+    });
+}
+
+function sendCallEvent(stream, event) {
+    try { stream.response.write("data: " + JSON.stringify(event) + "\n\n"); }
+    catch (error) { callStreams.delete(stream); }
+}
+
+function notifyCallUser(usernameKey, event) {
+    callStreams.forEach(function(stream) {
+        if (stream.usernameKey === usernameKey) sendCallEvent(stream, event);
+    });
+}
+
+function endCallsBetween(firstUser, secondUser) {
+    activeCalls.forEach(function(call, callId) {
+        const samePair = (call.callerKey === firstUser && call.targetKey === secondUser) ||
+            (call.callerKey === secondUser && call.targetKey === firstUser);
+        if (!samePair) return;
+        activeCalls.delete(callId);
+        notifyCallUser(firstUser, { type: "ended", callId: callId, reason: "blocked" });
+        notifyCallUser(secondUser, { type: "ended", callId: callId, reason: "blocked" });
+    });
+}
+
+function pruneCalls() {
+    const now = Date.now();
+    activeCalls.forEach(function(call, callId) {
+        const maximumAge = call.status === "ringing" ? 90 * 1000 : 2 * 60 * 60 * 1000;
+        if (now - call.createdAt > maximumAge) {
+            activeCalls.delete(callId);
+            notifyCallUser(call.callerKey, { type: "ended", callId: callId, reason: "timeout" });
+            notifyCallUser(call.targetKey, { type: "ended", callId: callId, reason: "timeout" });
+        }
+    });
+}
+
+function validCallOffer(offer) {
+    return offer && typeof offer === "object" && offer.type === "offer" &&
+        typeof offer.sdp === "string" && offer.sdp.length > 0 && offer.sdp.length <= 24000;
+}
+
+function validCallAnswer(answer) {
+    return answer && typeof answer === "object" && answer.type === "answer" &&
+        typeof answer.sdp === "string" && answer.sdp.length > 0 && answer.sdp.length <= 24000;
+}
+
+function validIceCandidate(candidate) {
+    return candidate && typeof candidate === "object" &&
+        typeof candidate.candidate === "string" && candidate.candidate.length <= 4000 &&
+        (candidate.sdpMid === null || typeof candidate.sdpMid === "string") &&
+        (candidate.sdpMLineIndex === null || Number.isInteger(candidate.sdpMLineIndex)) &&
+        (candidate.usernameFragment === undefined || candidate.usernameFragment === null ||
+            (typeof candidate.usernameFragment === "string" && candidate.usernameFragment.length <= 256));
 }
 
 function publicUser(username) {
@@ -611,6 +756,7 @@ async function handleApi(request, response, route) {
             group.members.push(target.usernameKey);
             groups[groupId] = group;
             writeGroups(groups);
+            notifyGroupUpdated(groupId, group.members);
             return sendJson(request, response, 200, {
                 contacts: contactListFor(username),
                 addedUsername: target.username,
@@ -618,6 +764,45 @@ async function handleApi(request, response, route) {
             });
         } catch (error) {
             return sendJson(request, response, 500, { error: "The group member could not be added." });
+        }
+    }
+
+    const groupRoute = route.match(/^\/api\/groups\/([a-f0-9]{32})$/i);
+    if (groupRoute && request.method === "DELETE") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+
+        try {
+            const groupId = groupRoute[1].toLowerCase();
+            const groups = readGroups();
+            const group = groups[groupId];
+            const usernameKey = username.toLowerCase();
+            if (!group || !Array.isArray(group.members) || !group.members.includes(usernameKey)) {
+                return sendJson(request, response, 404, { error: "Group not found." });
+            }
+
+            const isOwner = group.owner === usernameKey;
+            const affectedMembers = isOwner ? group.members.slice() : [usernameKey];
+            if (isOwner) {
+                delete groups[groupId];
+                const allMessages = readMessages();
+                delete allMessages["group:" + groupId];
+                writeMessages(allMessages);
+            } else {
+                group.members = group.members.filter(function(member) { return member !== usernameKey; });
+                groups[groupId] = group;
+            }
+            writeGroups(groups);
+            const action = isOwner ? "deleted" : "left";
+            notifyGroupRemoval(groupId, affectedMembers, action);
+            return sendJson(request, response, 200, {
+                contacts: contactListFor(username),
+                groupId: groupId,
+                action: action
+            });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "The group could not be removed." });
         }
     }
 
@@ -649,6 +834,7 @@ async function handleApi(request, response, route) {
             if (!isBlocking && alreadyBlocked) blockedUsers.splice(blockedUsers.indexOf(contact.usernameKey), 1);
             blocks[usernameKey] = blockedUsers;
             writeBlocks(blocks);
+            if (isBlocking) endCallsBetween(usernameKey, contact.usernameKey);
 
             return sendJson(request, response, 200, {
                 blocked: isBlocking,
@@ -673,6 +859,179 @@ async function handleApi(request, response, route) {
         } catch (error) {
             return sendJson(request, response, 500, { error: "Messages are unavailable." });
         }
+    }
+
+    if (route === "/api/calls/stream" && request.method === "GET") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+
+        const usernameKey = username.toLowerCase();
+        pruneCalls();
+        const headers = Object.assign(securityHeaders(request), {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        });
+        response.writeHead(200, headers);
+        response.write("retry: 1000\n\n");
+        const stream = { response: response, usernameKey: usernameKey };
+        callStreams.add(stream);
+
+        activeCalls.forEach(function(call, callId) {
+            if (call.targetKey === usernameKey && call.status === "ringing") {
+                sendCallEvent(stream, {
+                    type: "incoming",
+                    callId: callId,
+                    from: call.callerName,
+                    mode: call.mode,
+                    offer: call.offer
+                });
+            }
+        });
+
+        const heartbeat = setInterval(function() {
+            try { response.write(": ping\n\n"); }
+            catch (error) { clearInterval(heartbeat); callStreams.delete(stream); }
+        }, 20000);
+        heartbeat.unref();
+        request.on("close", function() {
+            clearInterval(heartbeat);
+            callStreams.delete(stream);
+        });
+        return;
+    }
+
+    if (route === "/api/calls/start" && request.method === "POST") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+            return sendJson(request, response, 415, { error: "JSON call data is required." });
+        }
+
+        let data;
+        try { data = await readBody(request); }
+        catch (error) { return sendJson(request, response, 400, { error: "Please send valid call data." }); }
+
+        const contactId = typeof data.contactId === "string" ? data.contactId : "";
+        const mode = data.mode === "video" ? "video" : data.mode === "audio" ? "audio" : "";
+        if (!mode || !validCallOffer(data.offer)) {
+            return sendJson(request, response, 400, { error: "The call offer is invalid." });
+        }
+
+        try {
+            const contact = findContact(username, contactId);
+            if (!contact || contact.kind !== "user") {
+                return sendJson(request, response, 404, { error: "Calls are available for private contacts only." });
+            }
+
+            const callerKey = username.toLowerCase();
+            const targetKey = contact.usernameKey;
+            const target = readUsers().find(function(user) { return user.usernameKey === targetKey; });
+            const blocks = readBlocks();
+            if (!target || hasBlocked(blocks, callerKey, targetKey) || hasBlocked(blocks, targetKey, callerKey)) {
+                return sendJson(request, response, 403, { error: "This contact cannot receive calls right now." });
+            }
+
+            pruneCalls();
+            let busy = false;
+            activeCalls.forEach(function(call) {
+                if (call.callerKey === callerKey || call.targetKey === callerKey ||
+                    call.callerKey === targetKey || call.targetKey === targetKey) busy = true;
+            });
+            if (busy) return sendJson(request, response, 409, { error: "One of you is already in a call." });
+
+            const callId = crypto.randomBytes(16).toString("hex");
+            activeCalls.set(callId, {
+                callerKey: callerKey,
+                callerName: username,
+                targetKey: targetKey,
+                mode: mode,
+                offer: data.offer,
+                status: "ringing",
+                createdAt: Date.now()
+            });
+            notifyCallUser(targetKey, {
+                type: "incoming",
+                callId: callId,
+                from: username,
+                mode: mode,
+                offer: data.offer
+            });
+            return sendJson(request, response, 200, { callId: callId });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "The call could not be started." });
+        }
+    }
+
+    if (route === "/api/calls/signal" && request.method === "POST") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+            return sendJson(request, response, 415, { error: "JSON call data is required." });
+        }
+
+        let data;
+        try { data = await readBody(request); }
+        catch (error) { return sendJson(request, response, 400, { error: "Please send valid call data." }); }
+
+        const callId = typeof data.callId === "string" ? data.callId : "";
+        const type = typeof data.type === "string" ? data.type : "";
+        if (!/^[a-f0-9]{32}$/i.test(callId)) return sendJson(request, response, 400, { error: "Call ID is invalid." });
+
+        pruneCalls();
+        const call = activeCalls.get(callId);
+        const usernameKey = username.toLowerCase();
+        if (!call || (call.callerKey !== usernameKey && call.targetKey !== usernameKey)) {
+            return sendJson(request, response, 404, { error: "This call has ended." });
+        }
+
+        const isCaller = call.callerKey === usernameKey;
+        const otherKey = isCaller ? call.targetKey : call.callerKey;
+        const blocks = readBlocks();
+        if (hasBlocked(blocks, usernameKey, otherKey) || hasBlocked(blocks, otherKey, usernameKey)) {
+            activeCalls.delete(callId);
+            notifyCallUser(otherKey, { type: "ended", callId: callId, reason: "blocked" });
+            return sendJson(request, response, 403, { error: "This call is no longer allowed." });
+        }
+
+        if (type === "answer") {
+            if (isCaller || call.status !== "ringing" || !validCallAnswer(data.answer)) {
+                return sendJson(request, response, 400, { error: "The call answer is invalid." });
+            }
+            call.status = "active";
+            notifyCallUser(call.targetKey, { type: "accepted", callId: callId });
+            notifyCallUser(call.callerKey, { type: "answer", callId: callId, answer: data.answer });
+            return sendJson(request, response, 200, { ok: true });
+        }
+
+        if (type === "ice") {
+            if (!validIceCandidate(data.candidate)) {
+                return sendJson(request, response, 400, { error: "The call network candidate is invalid." });
+            }
+            notifyCallUser(otherKey, { type: "ice", callId: callId, candidate: data.candidate });
+            return sendJson(request, response, 200, { ok: true });
+        }
+
+        if (type === "screen") {
+            if (call.status !== "active" || typeof data.sharing !== "boolean") {
+                return sendJson(request, response, 400, { error: "The screen share signal is invalid." });
+            }
+            notifyCallUser(otherKey, { type: "screen", callId: callId, sharing: data.sharing });
+            return sendJson(request, response, 200, { ok: true });
+        }
+
+        if (type === "decline" || type === "busy" || type === "hangup") {
+            activeCalls.delete(callId);
+            const reason = type === "decline" ? "declined" : type;
+            notifyCallUser(otherKey, { type: "ended", callId: callId, reason: reason });
+            notifyCallUser(usernameKey, { type: "ended", callId: callId, reason: reason });
+            return sendJson(request, response, 200, { ok: true });
+        }
+
+        return sendJson(request, response, 400, { error: "Call signal type is invalid." });
     }
 
     if (route === "/api/messages/stream" && request.method === "GET") {
@@ -800,6 +1159,51 @@ async function handleApi(request, response, route) {
         }
     }
 
+    if (route === "/api/messages" && request.method === "PATCH") {
+        const username = currentUser(request);
+        if (!username) return sendJson(request, response, 401, { error: "You are not logged in." });
+        if (!isSameOrigin(request)) return sendJson(request, response, 403, { error: "Request origin is not allowed." });
+        if (!(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+            return sendJson(request, response, 415, { error: "JSON form data is required." });
+        }
+
+        let data;
+        try { data = await readBody(request); }
+        catch (error) { return sendJson(request, response, 400, { error: "Please send valid edit data." }); }
+
+        const contactId = typeof data.contactId === "string" ? data.contactId : "";
+        const messageId = typeof data.messageId === "string" ? data.messageId : "";
+        const text = typeof data.text === "string" ? data.text.trim() : "";
+        if (!/^[a-f0-9]{32}$/i.test(messageId)) {
+            return sendJson(request, response, 400, { error: "Message ID is invalid." });
+        }
+        if (!text || text.length > 2000) {
+            return sendJson(request, response, 400, { error: "Messages must contain 1-2000 characters." });
+        }
+
+        try {
+            const contact = findContact(username, contactId);
+            if (!contact) return sendJson(request, response, 404, { error: "Contact not found." });
+
+            const allMessages = readMessages();
+            const key = conversationKey(username, contact);
+            const conversation = allMessages[key] || [];
+            const message = conversation.find(function(item) {
+                return item.id === messageId && item.from === username.toLowerCase();
+            });
+            if (!message) return sendJson(request, response, 404, { error: "You can only edit your own messages." });
+
+            message.text = text;
+            message.editedAt = new Date().toISOString();
+            allMessages[key] = conversation;
+            writeMessages(allMessages);
+            notifyMessageStreams(key, conversation);
+            return sendJson(request, response, 200, { messages: messagesForClient(conversation, username) });
+        } catch (error) {
+            return sendJson(request, response, 500, { error: "Message could not be updated." });
+        }
+    }
+
     if (route === "/api/logout" && request.method === "POST") {
         if (!isSameOrigin(request)) {
             return sendJson(request, response, 403, { error: "Request origin is not allowed." });
@@ -879,37 +1283,70 @@ async function handleApi(request, response, route) {
 }
 
 function serveFile(request, response, fileName) {
-    let fileContents;
-    try {
-        fileContents = sea && sea.isSea()
-            ? Buffer.from(sea.getAsset(fileName))
-            : fs.readFileSync(path.join(siteFolder, fileName));
-    } catch (error) {
-        response.writeHead(404, securityHeaders(request));
-        return response.end("Not found");
-    }
-
     const types = {
         ".html": "text/html; charset=utf-8",
         ".js": "text/javascript; charset=utf-8",
         ".png": "image/png",
-        ".svg": "image/svg+xml"
+        ".svg": "image/svg+xml",
+        ".zip": "application/zip",
+        ".txt": "text/plain; charset=utf-8",
+        ".apk": "application/vnd.android.package-archive",
+        ".wav": "audio/wav"
     };
     const headers = Object.assign(securityHeaders(request), {
         "Content-Type": types[path.extname(fileName)] || "application/octet-stream",
         "Cache-Control": fileName === "background.png" ? "public, max-age=86400, immutable" : fileName.endsWith(".js") ? "public, max-age=3600" : "no-store"
     });
+
+    if (sea && sea.isSea()) {
+        let fileContents;
+        try { fileContents = Buffer.from(sea.getAsset(fileName)); }
+        catch (error) { fileContents = null; }
+        if (fileContents) {
+            headers["Content-Length"] = fileContents.length;
+            response.writeHead(200, headers);
+            return response.end(fileContents);
+        }
+    }
+
+    let filePath;
+    let fileInfo;
+    try {
+        const fileFolder = sea && sea.isSea() ? path.dirname(process.execPath) : siteFolder;
+        filePath = path.join(fileFolder, fileName);
+        fileInfo = fs.statSync(filePath);
+        if (!fileInfo.isFile()) throw new Error("Not a file");
+    } catch (error) {
+        response.writeHead(404, securityHeaders(request));
+        return response.end("Not found");
+    }
+
+    headers["Content-Length"] = fileInfo.size;
     response.writeHead(200, headers);
-    response.end(fileContents);
+    const fileStream = fs.createReadStream(filePath);
+    fileStream.on("error", function(error) { response.destroy(error); });
+    fileStream.pipe(response);
 }
 
 const staticFiles = {
     "/": "index.html",
     "/index.html": "index.html",
+    "/download.html": "download.html",
+    "/pingtalk-full-project.zip": "pingtalk-full-project.zip",
     "/main-contacts.html": "main-contacts.html",
     "/auth.js": "auth.js",
     "/contacts.js": "contacts.js",
+    "/server.js": "server.js",
+    "/package.json": "package.json",
+    "/source-readme.txt": "source-readme.txt",
+    "/pingtalk-web-source.zip": "pingtalk-web-source.zip",
+    "/Pingtalk.exe": "Pingtalk.exe",
+    "/Pingtalk-local.exe": "Pingtalk-local.exe",
+    "/Pingtalk.apk": "Pingtalk.apk",
+    "/Pingtalk-macos.zip": "Pingtalk-macos.zip",
     "/background.png": "background.png",
+    "/incoming.wav": "incoming.wav",
+    "/outgoing.wav": "outgoing.wav",
     "/pingtalk-logo.svg": "pingtalk-logo.svg",
     "/pingtalk-logo.png": "pingtalk-logo.png",
     "/pingdrop-logo.svg": "pingtalk-logo.svg",

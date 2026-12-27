@@ -17,3 +17,12 @@ outside sites.
 The Android project is under `app/` and can be opened in Android Studio. The
 Node server in this folder serves the website and messaging API. `Pingtalk.exe`
 starts it automatically; `npm start` is available for local development.
+
+Private chats support voice and video calls, plus screen sharing in browsers
+that provide display capture. Calls use WebRTC media and the Pingtalk server
+for signaling, so both people need to be on the same live server. Use HTTPS
+for a hosted server or localhost for local development. The Android app asks
+for microphone and camera access when you start or answer a call. Some
+restrictive networks need a TURN relay, which this project does not include.
+Incoming and outgoing call sounds are stored as WAV files and play while a
+call is ringing.

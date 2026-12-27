@@ -22,6 +22,7 @@
         button { margin-top: 14px; cursor: pointer; }
         .message { min-height: 20px; margin-top: 14px; }
         .logo { display: block; width: min(460px, 90%); height: auto; margin: 0 auto 18px; }
+        .source-link { display: inline-block; margin-top: 16px; color: white; }
         @media (max-width: 700px) { .forms { flex-direction: column; align-items: center; } }
     </style>
 </head>
@@ -52,6 +53,21 @@
                 <p class="message" id="signupMessage" aria-live="polite"></p>
             </form>
         </div>
+        <br>
+        <br>
+        <br>
+        <br>
+        <br>
+        <button id="discord-btn" type="button">discord server</button>
+        <p><a class="source-link" href="/download.html">Download the latest Pingtalk source</a></p>
+
+<script>
+  const btn = document.getElementById('discord-btn');
+  btn.addEventListener('click', (e) => {
+    console.log('clicked', e.target);
+    window.location.assign('https://discord.gg/E7Ch7M53');
+  });
+</script>
     </main>
     <script src="auth.js?v=6" defer></script>
 </body>

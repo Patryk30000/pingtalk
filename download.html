@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Download Pingtalk files</title>
+    <link rel="preload" as="image" href="background.png" fetchpriority="high">
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            padding: 28px 16px;
+            color: white;
+            font-family: Arial, sans-serif;
+            background: #1c1c1c url("background.png") center / cover fixed no-repeat;
+        }
+        main {
+            width: min(820px, 100%);
+            margin: 0 auto;
+            padding: 28px;
+            background: rgba(25, 25, 25, .92);
+            border: 1px solid rgba(255,255,255,.2);
+            border-radius: 18px;
+        }
+        .logo { display: block; width: min(250px, 70%); height: auto; margin: 0 auto 20px; }
+        h1, h2 { text-align: center; }
+        h1 { margin-bottom: 8px; }
+        .intro { color: #ddd; text-align: center; line-height: 1.5; }
+        .download-button {
+            display: block;
+            width: fit-content;
+            margin: 24px auto;
+            padding: 15px 24px;
+            color: #171717;
+            font-weight: 700;
+            text-decoration: none;
+            background: #ffe600;
+            border-radius: 10px;
+        }
+        .download-button:hover { background: #fff06a; }
+        .note {
+            margin: 22px 0;
+            padding: 14px;
+            color: #eee;
+            line-height: 1.45;
+            background: rgba(255,255,255,.07);
+            border-left: 4px solid #24ad50;
+        }
+        .source-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .source-list a, .back-link {
+            display: block;
+            padding: 12px 14px;
+            color: white;
+            text-decoration: none;
+            background: rgba(255,255,255,.08);
+            border: 1px solid rgba(255,255,255,.16);
+            border-radius: 8px;
+        }
+        .source-list a:hover, .back-link:hover { background: rgba(255,255,255,.15); }
+        .back-link { width: fit-content; margin: 24px auto 0; }
+        @media (max-width: 560px) {
+            main { padding: 20px 16px; }
+            .source-list { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <img class="logo" src="pingtalk-logo.png" alt="Pingtalk">
+        <h1>All Pingtalk downloads</h1>
+        <p class="intro">Get the complete all-in-one folder with the source files, project folders, and app packages.</p>
+        <a class="download-button" href="pingtalk-full-project.zip" download>Download everything ZIP</a>
+        <div class="note">The ZIP keeps the project folders, Windows EXEs, Android APK, macOS bundle, and assets. Its data folder has clean starter files, not live account or chat records.</div>
+
+        <h2>Individual app downloads</h2>
+        <div class="source-list">
+            <a href="Pingtalk.exe" download>Windows app</a>
+            <a href="Pingtalk-local.exe" download>Windows local test app</a>
+            <a href="Pingtalk.apk" download>Android app (APK)</a>
+            <a href="Pingtalk-macos.zip" download>macOS app bundle</a>
+        </div>
+
+        <h2>Website files</h2>
+        <div class="source-list">
+            <a href="pingtalk-web-source.zip" download>Website and server source ZIP</a>
+            <a href="index.html" download>Login and signup page</a>
+            <a href="main-contacts.html" download>Main contacts page</a>
+            <a href="auth.js" download>Login and signup code</a>
+            <a href="contacts.js" download>Messaging and contacts code</a>
+            <a href="server.js" download>Node server source</a>
+            <a href="package.json" download>Package settings</a>
+            <a href="source-readme.txt" download>Setup notes</a>
+        </div>
+        <a class="back-link" href="/">Back to Pingtalk</a>
+    </main>
+</body>
+</html>
